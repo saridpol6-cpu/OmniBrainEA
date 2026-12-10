@@ -4,6 +4,8 @@
 //|                  Shared Enums, Structs, Constants & Invariants   |
 //|                                                                  |
 //| Version History:                                                 |
+//|   v1.6.0 (2026-12-10) - Per-asset EA builds: asset-locked         |
+//|                         OmniBrain_BTC v1.0.0 (core v1.6.0)        |
 //|   v1.5.0 (2026-12-10) - AI quality: probability calibration,     |
 //|                         confidence/edge-margin gate & model     |
 //|                         validation report (Brier/ECE/baseline)  |
@@ -27,7 +29,7 @@
 //+------------------------------------------------------------------+
 #define OB_MAAT_NAME                "OMNIBRAIN AI | MULTI-ASSET ADAPTIVE TRADER"
 #define OB_MAAT_SHORT_NAME          "OB-MAAT"
-#define OB_MAAT_VERSION             "1.5.0"
+#define OB_MAAT_VERSION             "1.6.0"
 
 // Hard architectural invariants (cannot be overridden by AI or UI)
 #define OB_INVARIANT_SINGLE_SYMBOL  true
@@ -37,6 +39,24 @@
 #define OB_DEFAULT_HEDGE_ENABLED    false
 #define OB_INVARIANT_AI_ADVISORY    true
 #define OB_DEFAULT_MAGIC_NUMBER     20260401
+
+// Per-asset release overrides (defined at the top of an asset-locked EA).
+// Without them the EA keeps the multi-asset behaviour of OmniBrain_MAAT.mq5.
+#ifndef OB_ASSET_EA_NAME
+#define OB_ASSET_EA_NAME            OB_MAAT_NAME
+#endif
+#ifndef OB_ASSET_SHORT_NAME
+#define OB_ASSET_SHORT_NAME         OB_MAAT_SHORT_NAME
+#endif
+#ifndef OB_ASSET_VERSION
+#define OB_ASSET_VERSION            OB_MAAT_VERSION
+#endif
+#ifndef OB_ASSET_TARGET
+#define OB_ASSET_TARGET             ASSET_PICK_AUTO
+#endif
+#ifndef OB_ASSET_MAGIC
+#define OB_ASSET_MAGIC              OB_DEFAULT_MAGIC_NUMBER
+#endif
 
 // Memory & UI bounds for 1 GB RAM VPS safety
 #define OB_MAX_LOG_RING_BUFFER      64
@@ -664,8 +684,8 @@ struct DashboardSnapshot
 
    void Reset()
    {
-      ea_name             = OB_MAAT_NAME;
-      ea_version          = OB_MAAT_VERSION;
+      ea_name             = OB_ASSET_EA_NAME;
+      ea_version          = OB_ASSET_VERSION;
       symbol              = _Symbol;
       active_timeframes   = "D1/H4/H1/M15/M5";
       magic_number        = OB_DEFAULT_MAGIC_NUMBER;

@@ -535,7 +535,7 @@ public:
       // 1. HEADER (always visible, even when collapsed)
       int h1 = 64;
       CreateRect("BG_HDR", m_x, cur_y, w, h1, OB_CLR_BG, OB_CLR_BORDER, false);
-      CreateLabel("HDR_TITLE", lx, cur_y + 6, OB_MAAT_NAME, OB_CLR_INFO, 9, OB_FONT_UI, false);
+      CreateLabel("HDR_TITLE", lx, cur_y + 6, OB_ASSET_EA_NAME, OB_CLR_INFO, 9, OB_FONT_UI, false);
       m_btn_collapse = ObjName("BTN_COLLAPSE");
       CreateButton("BTN_COLLAPSE", m_x + w - 34, cur_y + 6, 26, 18, "[-]",
                    OB_CLR_TEXT, OB_CLR_SECONDARY, OB_CLR_BORDER, 8, false);
@@ -723,8 +723,8 @@ public:
          digits = 5;
 
       // 1. Header
-      string hdr_name = (snap.ea_name != "") ? snap.ea_name : OB_MAAT_NAME;
-      string hdr_ver  = (snap.ea_version != "") ? snap.ea_version : OB_MAAT_VERSION;
+      string hdr_name = (snap.ea_name != "") ? snap.ea_name : OB_ASSET_EA_NAME;
+      string hdr_ver  = (snap.ea_version != "") ? snap.ea_version : OB_ASSET_VERSION;
       string hdr_sym  = (snap.symbol != "") ? snap.symbol : _Symbol;
       string hdr_tfs  = (snap.active_timeframes != "") ? snap.active_timeframes : "D1/H4/H1/M15/M5";
 

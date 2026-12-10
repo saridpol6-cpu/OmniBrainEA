@@ -38,6 +38,8 @@ PROP_VERSION_RE = re.compile(r'^(\s*#property\s+version\s+)"[^"]*"(.*)$')
 VERSION_HISTORY_LINES = [
     "//|                                                                  |",
     "//| Version History:                                                 |",
+    "//|   v1.6.0 (2026-12-10) - Per-asset EA builds: asset-locked         |",
+    "//|                         OmniBrain_BTC v1.0.0 (core v1.6.0)        |",
     "//|   v1.5.0 (2026-12-10) - AI quality: probability calibration,     |",
     "//|                         confidence/edge-margin gate & model     |",
     "//|                         validation report (Brier/ECE/baseline)  |",

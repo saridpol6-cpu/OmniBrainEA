@@ -1,5 +1,21 @@
 # Changelog — OmniBrain AI Multi-Asset Adaptive Trader (OB-MAAT)
 
+## [1.6.0] - 2026-12-10
+### Added
+- **Per-Asset EA Builds** (`Training/make_asset_ea.py`, `OmniBrain_BTC.mq5`):
+  - สคริปต์ใหม่ `make_asset_ea.py` รวม `Include/**/*.mqh` แล้วสร้าง EA แยกรายสินทรัพย์ เช่น `python Training/make_asset_ea.py --asset BTC` → `OmniBrain_BTC.mq5` v1.0.0 (core v1.6.0)
+  - รองรับ 5 สินทรัพย์: `BTC`, `XAU`, `XAG`, `US30`, `USOIL` แต่ละสินทรัพย์มีชื่อ, target asset และ Magic Number ของตัวเอง (`20260411`–`20260415`)
+  - สำรองไฟล์เดิมลง `Backups/` ก่อนเขียนทับ (ข้ามเมื่อเวอร์ชันเดิมเท่ากับเวอร์ชันใหม่) และตรวจว่าไม่มี `#include` ค้างในไฟล์ผลลัพธ์
+- **Asset Release Overrides** (`Include/Core/Contracts.mqh`, `Include/Interface/Dashboard.mqh`, `OmniBrain_MAAT.mq5`):
+  - เพิ่มแมโคร `OB_ASSET_EA_NAME`, `OB_ASSET_SHORT_NAME`, `OB_ASSET_VERSION`, `OB_ASSET_TARGET` และ `OB_ASSET_MAGIC` แบบ `#ifndef` — ถ้าไม่กำหนด EA หลักยังทำงานเป็น multi-asset เหมือนเดิม
+  - `DashboardSnapshot::Reset()` และหัว Dashboard อ่านชื่อ/เวอร์ชันจาก `OB_ASSET_*` และ input `InpMagicNumber` / `InpTargetAsset` ใช้ค่าจากแมโคร
+
+### Changed
+- อัปเกรดเวอร์ชัน EA หลักเป็น `1.6.0` (`OB_MAAT_VERSION`, `#property version "1.60"`) และเพิ่ม v1.6.0 ใน Version History
+
+### Docs
+- `README.md` เพิ่มหัวข้อ “EA แยกรายสินทรัพย์” (ข้อดี/ข้อเสีย, ตาราง Magic Number, วิธี build) และอัปเดตตารางประวัติ
+
 ## [1.5.0] - 2026-12-10
 ### Added
 - **Probability Calibration (Temperature Scaling)** (`Training/train_onnx.py`, `Include/AI/Direction.mqh`, `Include/AI/ONNX.mqh`, `Models/calibration.json`):

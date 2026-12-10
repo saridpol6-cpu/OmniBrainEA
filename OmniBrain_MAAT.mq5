@@ -4,6 +4,8 @@
 //|         Single-Symbol Institutional Multi-Asset Adaptive EA      |
 //|                                                                  |
 //| Version History:                                                 |
+//|   v1.6.0 (2026-12-10) - Per-asset EA builds: asset-locked         |
+//|                         OmniBrain_BTC v1.0.0 (core v1.6.0)        |
 //|   v1.5.0 (2026-12-10) - AI quality: probability calibration,     |
 //|                         confidence/edge-margin gate & model     |
 //|                         validation report (Brier/ECE/baseline)  |
@@ -19,7 +21,7 @@
 //|   v1.0.0 (2026-12-09) - Initial OB-MAAT institutional EA release |
 //+------------------------------------------------------------------+
 #property copyright "OB-MAAT"
-#property version   "1.50"
+#property version   "1.60"
 #property strict
 #property tester_file "Models\\ob_maat_direction_v1.onnx"
 #property tester_file "Models\\ob_maat_regime_v1.onnx"
@@ -29,7 +31,7 @@
 //--- Core & Diagnostics
 //+------------------------------------------------------------------+
 //| BUNDLED MODULES (35 headers in topological order)             |
-//| EA Version: v1.5.0 (#property version 1.50)                     |
+//| EA Version: v1.6.0 (#property version 1.60)                     |
 //+------------------------------------------------------------------+
 
 //=== BEGIN BUNDLED: Include/Core/Contracts.mqh ===
@@ -39,6 +41,8 @@
 //|                  Shared Enums, Structs, Constants & Invariants   |
 //|                                                                  |
 //| Version History:                                                 |
+//|   v1.6.0 (2026-12-10) - Per-asset EA builds: asset-locked         |
+//|                         OmniBrain_BTC v1.0.0 (core v1.6.0)        |
 //|   v1.5.0 (2026-12-10) - AI quality: probability calibration,     |
 //|                         confidence/edge-margin gate & model     |
 //|                         validation report (Brier/ECE/baseline)  |
@@ -60,7 +64,7 @@
 //+------------------------------------------------------------------+
 #define OB_MAAT_NAME                "OMNIBRAIN AI | MULTI-ASSET ADAPTIVE TRADER"
 #define OB_MAAT_SHORT_NAME          "OB-MAAT"
-#define OB_MAAT_VERSION             "1.5.0"
+#define OB_MAAT_VERSION             "1.6.0"
 
 // Hard architectural invariants (cannot be overridden by AI or UI)
 #define OB_INVARIANT_SINGLE_SYMBOL  true
@@ -70,6 +74,24 @@
 #define OB_DEFAULT_HEDGE_ENABLED    false
 #define OB_INVARIANT_AI_ADVISORY    true
 #define OB_DEFAULT_MAGIC_NUMBER     20260401
+
+// Per-asset release overrides (defined at the top of an asset-locked EA).
+// Without them the EA keeps the multi-asset behaviour of OmniBrain_MAAT.mq5.
+#ifndef OB_ASSET_EA_NAME
+#define OB_ASSET_EA_NAME            OB_MAAT_NAME
+#endif
+#ifndef OB_ASSET_SHORT_NAME
+#define OB_ASSET_SHORT_NAME         OB_MAAT_SHORT_NAME
+#endif
+#ifndef OB_ASSET_VERSION
+#define OB_ASSET_VERSION            OB_MAAT_VERSION
+#endif
+#ifndef OB_ASSET_TARGET
+#define OB_ASSET_TARGET             ASSET_PICK_AUTO
+#endif
+#ifndef OB_ASSET_MAGIC
+#define OB_ASSET_MAGIC              OB_DEFAULT_MAGIC_NUMBER
+#endif
 
 // Memory & UI bounds for 1 GB RAM VPS safety
 #define OB_MAX_LOG_RING_BUFFER      64
@@ -697,8 +719,8 @@ struct DashboardSnapshot
 
    void Reset()
    {
-      ea_name             = OB_MAAT_NAME;
-      ea_version          = OB_MAAT_VERSION;
+      ea_name             = OB_ASSET_EA_NAME;
+      ea_version          = OB_ASSET_VERSION;
       symbol              = _Symbol;
       active_timeframes   = "D1/H4/H1/M15/M5";
       magic_number        = OB_DEFAULT_MAGIC_NUMBER;
@@ -10947,7 +10969,7 @@ public:
       // 1. HEADER (always visible, even when collapsed)
       int h1 = 64;
       CreateRect("BG_HDR", m_x, cur_y, w, h1, OB_CLR_BG, OB_CLR_BORDER, false);
-      CreateLabel("HDR_TITLE", lx, cur_y + 6, OB_MAAT_NAME, OB_CLR_INFO, 9, OB_FONT_UI, false);
+      CreateLabel("HDR_TITLE", lx, cur_y + 6, OB_ASSET_EA_NAME, OB_CLR_INFO, 9, OB_FONT_UI, false);
       m_btn_collapse = ObjName("BTN_COLLAPSE");
       CreateButton("BTN_COLLAPSE", m_x + w - 34, cur_y + 6, 26, 18, "[-]",
                    OB_CLR_TEXT, OB_CLR_SECONDARY, OB_CLR_BORDER, 8, false);
@@ -11135,8 +11157,8 @@ public:
          digits = 5;
 
       // 1. Header
-      string hdr_name = (snap.ea_name != "") ? snap.ea_name : OB_MAAT_NAME;
-      string hdr_ver  = (snap.ea_version != "") ? snap.ea_version : OB_MAAT_VERSION;
+      string hdr_name = (snap.ea_name != "") ? snap.ea_name : OB_ASSET_EA_NAME;
+      string hdr_ver  = (snap.ea_version != "") ? snap.ea_version : OB_ASSET_VERSION;
       string hdr_sym  = (snap.symbol != "") ? snap.symbol : _Symbol;
       string hdr_tfs  = (snap.active_timeframes != "") ? snap.active_timeframes : "D1/H4/H1/M15/M5";
 
@@ -11494,10 +11516,10 @@ public:
 //| Input Parameters (All Clamped & Validated at Init)               |
 //+------------------------------------------------------------------+
 input group "=== 1. Core & Instance Mode ==="
-input long              InpMagicNumber          = OB_DEFAULT_MAGIC_NUMBER; // Magic Number (Unique per Symbol+Account)
+input long              InpMagicNumber          = OB_ASSET_MAGIC;         // Magic Number (Unique per Symbol+Account)
 input ENUM_TRADING_MODE InpTradingMode          = MODE_SCAN_ONLY;          // Trading Mode (Default: SCAN_ONLY)
 input bool              InpAllowNewEntries      = false;                   // Allow New Entries (Default: false)
-input ENUM_TARGET_ASSET InpTargetAsset          = ASSET_PICK_AUTO;         // Target Asset Profile (Auto or Override)
+input ENUM_TARGET_ASSET InpTargetAsset          = OB_ASSET_TARGET;         // Target Asset Profile (Auto or Override)
 input ENUM_TIMEFRAMES   InpRegimeTF             = PERIOD_H1;               // Regime Timeframe
 input ENUM_TIMEFRAMES   InpEntryTF              = PERIOD_M5;               // Entry & AI Feature Timeframe
 

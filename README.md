@@ -19,6 +19,7 @@ Expert Advisor (EA) สำหรับ **MetaTrader 5 (MQL5)** ที่ออ�
 OmniBrain_MAAT/
 ├── OmniBrain_MAAT.mq5          # ไฟล์หลัก EA แบบรวมไฟล์เดียว (Self-contained, ไม่ต้องใช้ Include/ ตอนติดตั้ง)
 ├── OmniBrain_MAAT.ex5          # ไบนารีที่คอมไพล์ล่าสุด (v1.4.0) — ต้องกด F7 ใหม่หลังแก้ .mqh เพื่อให้ตรงกับ v1.5.0
+├── OmniBrain_BTC.mq5           # EA แยกรายสินทรัพย์ v1.0.0 (ล็อก BTC) — สร้างด้วย Training/make_asset_ea.py
 ├── Backups/                    # สำรองไฟล์ .mq5 / .ex5 เวอร์ชันก่อนหน้าอัตโนมัติ (เช่น v1.4.0, v1.5.0)
 ├── Config/
 │   └── default_inputs.set      # ค่าพารามิเตอร์เริ่มต้นสำหรับ Strategy Tester / Chart
@@ -42,6 +43,7 @@ OmniBrain_MAAT/
 │   ├── train_onnx.py           # สคริปต์เทรน ONNX (รองรับทั้ง MT5 และ --from-csv)
 │   ├── train_watcher.py        # Watcher รับคำสั่งเทรนจากปุ่ม TRAIN MODEL บน Dashboard
 │   ├── bundle_mq5.py           # สคริปต์รวม Include/**/*.mqh เป็น OmniBrain_MAAT.mq5 ไฟล์เดียว
+│   ├── make_asset_ea.py        # สร้าง EA แยกรายสินทรัพย์ (OmniBrain_BTC.mq5 ฯลฯ) จากโค้ดชุดเดียวกัน
 │   └── requirements.txt        # แพ็กเกจ Python สำหรับเทรนโมเดล
 └── Tests/
     ├── QA_Report.md            # รายงานตรวจสอบ Static Audit และสถานะการทดสอบ
@@ -66,6 +68,39 @@ OmniBrain_MAAT/
 - **Probability Calibration:** `train_onnx.py` หา temperature ที่ลด LogLoss บน validation set (grid 0.20–4.00) แล้วเขียน `Models/calibration_<SYMBOL>.json` (มีคีย์ `direction_temperature` คีย์เดียว; ตัวเลข Brier/ECE/regime temperature อยู่ใน `manifest.json`); EA ปรับ probability ให้ตรงกับความมั่นใจจริงก่อนใช้งาน และ clamp T ให้อยู่ในช่วง `OB_AI_CALIBRATION_MIN_T`–`OB_AI_CALIBRATION_MAX_T` ที่ `CAIDirectionAdapter::Init()` จุดเดียว — ไม่มีไฟล์ = ใช้ `1.0` (พฤติกรรมเดิม)
 - **Decisive-AI Gate:** AI มีผลต่อ confidence เฉพาะเมื่อ top-1 probability ห่างจาก top-2 อย่างน้อย 10% (`OB_AI_MIN_EDGE_MARGIN`) — ลดสัญญาณหลอกจากโมเดลที่ไม่มั่นใจ
 - **Validation Report:** รายงาน Test Brier, Top-label ECE และ Majority-class baseline ใน console/`train_status.json`
+
+---
+
+## EA แยกรายสินทรัพย์ (Asset-Locked Builds)
+
+**สรุป: ดี แต่ให้สร้างจากโค้ดชุดเดียว ไม่ควร fork ไฟล์**
+
+ข้อดี:
+- โปรไฟล์สินทรัพย์ถูกบังคับไว้ (`OB_ASSET_TARGET`) ไม่ต้องพึ่งการเดาจากชื่อ symbol
+- มี Magic Number ของตัวเองต่อสินทรัพย์ ลดโอกาส `MAGIC_CONFLICT` เมื่อเปิดหลายกราฟ
+- ตั้งชื่อ EA และเวอร์ชันแยกกันได้ ทำให้ติดตั้งและแจกจ่ายง่าย
+
+ข้อเสียของการ copy ไฟล์แยก: แก้บั๊กหรือเพิ่มฟีเจอร์ต้องทำซ้ำทุกไฟล์
+
+วิธีที่โปรเจกต์ใช้: `Training/make_asset_ea.py` รวม `Include/**/*.mqh` แล้วเติมค่าคงที่ของสินทรัพย์ไว้ต้นไฟล์ (`OB_ASSET_EA_NAME`, `OB_ASSET_SHORT_NAME`, `OB_ASSET_VERSION`, `OB_ASSET_TARGET`, `OB_ASSET_MAGIC`)
+
+| ไฟล์ | Asset lock | Magic Number |
+| :--- | :--- | :--- |
+| `OmniBrain_BTC.mq5` v1.0.0 | `ASSET_PICK_BTC` | `20260411` |
+| `OmniBrain_XAU.mq5` | `ASSET_PICK_XAU` | `20260412` |
+| `OmniBrain_XAG.mq5` | `ASSET_PICK_XAG` | `20260413` |
+| `OmniBrain_US30.mq5` | `ASSET_PICK_US30` | `20260414` |
+| `OmniBrain_USOIL.mq5` | `ASSET_PICK_USOIL` | `20260415` |
+
+### วิธีสร้างและติดตั้ง
+```bash
+python Training/bundle_mq5.py                 # อัปเดต OmniBrain_MAAT.mq5 จาก Include/
+python Training/make_asset_ea.py --asset BTC  # สร้าง OmniBrain_BTC.mq5
+```
+- ไฟล์ที่ได้เป็น EA ไฟล์เดียว (self-contained) ใช้ `Models/` ชุดเดียวกับ EA หลัก
+- แนบ EA กับกราฟของสินทรัพย์นั้นเท่านั้น (เช่น `BTCUSDm`) เพราะโปรไฟล์ถูกบังคับไว้
+- เทรนโมเดลด้วย `--symbol` ของ symbol จริง เพื่อให้ได้ `ob_maat_*_<SYMBOL>_v1.onnx` และ `calibration_<SYMBOL>.json` ประจำสินทรัพย์
+- แก้ไขโค้ดที่ `Include/**/*.mqh` หรือ `OmniBrain_MAAT.mq5` เสมอ แล้วรันคำสั่งข้างบนใหม่ ห้ามแก้ `OmniBrain_BTC.mq5` โดยตรง เพราะไฟล์นี้ถูกสร้างทับ
 
 ### ฟีเจอร์เด่นด้านการใช้งานและประสิทธิภาพ
 - **Asset Picker & Research-Backed Multi-Strategy Weights:** เลือกโปรไฟล์สินทรัพย์อัตโนมัติหรือระบุเอง (`InpTargetAsset`: `BTC`, `XAU`, `XAG`, `US30`, `USOIL`) พร้อมปรับน้ำหนักกลยุทธ์ (`Trend`, `MeanReversion`, `Breakout`, `Structure`), `min_expected_r` และระยะ TP ขั้นต่ำ `>= 3.0 * spread`
@@ -122,6 +157,7 @@ python Training\train_onnx.py --symbol XAUUSDm --point 0.001 --bars 20000
 
 | เวอร์ชัน / วันที่ | สรุปการเปลี่ยนแปลง |
 | :--- | :--- |
+| **v1.6.0** (2026-12-10) | เพิ่ม EA แยกรายสินทรัพย์ (`Training/make_asset_ea.py`) พร้อม `OmniBrain_BTC.mq5` v1.0.0: ค่าคงที่ `OB_ASSET_*` (ชื่อ, เวอร์ชัน, target asset, magic) กำหนดได้ตอน build โดยใช้โค้ดชุดเดียวกับ EA หลัก |
 | **v1.5.0** (2026-12-10) | ปรับคุณภาพ AI/ONNX: Temperature Calibration (`Models/calibration_<SYMBOL>.json`), Decisive-AI Gate (Confidence/Edge Margin), Brier/ECE/Baseline Validation Report และ Balanced Class Weight; รอบรีวิว: clamp T ที่ `Init()` จุดเดียว, รวมบล็อก AI ใน `Signal.mqh`, แก้สูตร edge margin (top-1 − top-2) |
 | **v1.0.0** (2026-12-09) | พัฒนาสถาปัตยกรรม OB-MAAT ครบทุกโมดูล (`Core`, `AI`, `Strategy`, `Risk`, `Execution`, `Recovery`, `Interface`, `Diagnostics`), คอมไพล์ผ่าน `0 errors, 0 warnings`, สร้างชุดทดสอบ MQL5 4 สคริปต์ และ `Tests/QA_Report.md` |
 | **v1.0.1** (2026-12-09) | ปรับสเกล `ASSET_METALS` สำหรับทองคำ 3 ทศนิยม (`metal_scale = 6.0`, `max_atr_points = 48000.0`) แก้ปัญหา `SAFE MODE [ABNORMAL_VOL]` บน `XAUUSDm` |

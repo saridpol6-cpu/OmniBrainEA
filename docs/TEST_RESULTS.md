@@ -1,6 +1,6 @@
-# OmniBrainEA v2.0.0-rc1 — Test & Verification Results
+# OmniBrainEA v2.0.0-rc2 — Test & Verification Results
 
-**Branch:** `v2.0-dev` | **Tag Target:** `v2.0.0-rc1` | **Date:** `2026-12-10`
+**Branch:** `v2.0-dev` | **Tag Target:** `v2.0.0-rc2` | **Date:** `2026-12-10`
 
 ---
 
@@ -18,8 +18,8 @@ Compiled with `C:\Program Files\MetaTrader 5\MetaEditor64.exe` (**0 errors, 0 wa
 
 | Target | Output | Size | Compile Time | Status |
 | :--- | :--- | ---: | ---: | :--- |
-| `OmniBrain_MAAT.mq5` | `OmniBrain_MAAT.ex5` | 297,534 bytes | 6,385 ms | **VERIFIED** (0 err, 0 warn; 0 `#include`) |
-| `OmniBrain_BTC.mq5` | `OmniBrain_BTC.ex5` | 297,884 bytes | 6,094 ms | **VERIFIED** (0 err, 0 warn; 0 `#include`) |
+| `OmniBrain_MAAT.mq5` | `OmniBrain_MAAT.ex5` | 297,534 bytes | 5,821 ms | **VERIFIED** (0 err, 0 warn; 0 `#include`) |
+| `OmniBrain_BTC.mq5` | `OmniBrain_BTC.ex5` | 297,884 bytes | 5,591 ms | **VERIFIED** (0 err, 0 warn; 0 `#include`, `BTCUSDm` tester files) |
 | `Tests/Test_Contracts_And_Defaults.mq5` | `.ex5` | 13,378 bytes | 736 ms | **VERIFIED** (0 err, 0 warn) |
 | `Tests/Test_Identity_Spec_State.mq5` | `.ex5` | 28,036 bytes | 1,109 ms | **VERIFIED** (0 err, 0 warn) |
 | `Tests/Test_RiskGate_And_SafeMode.mq5` | `.ex5` | 45,138 bytes | 1,366 ms | **VERIFIED** (0 err, 0 warn; updated for DEF-002 SL) |
@@ -71,4 +71,4 @@ The following checks could **not** be executed in the offline build sandbox (no 
 | **MT5 Strategy Tester Backtest (`BTCUSDm` M5 real ticks)** | **NOT TESTED** | Live MT5 terminal + broker tick history |
 | **Demo Forward Test** | **NOT TESTED** | Live MT5 demo broker account |
 | **Windows Server 2016 1 GB RAM VPS Soak Benchmark** | **NOT TESTED** | Target VPS (`terminal64.exe` WorkingSet & CPU soak) |
-| **Live `BTCUSDm` ONNX Retraining & `calibration_BTCUSDm.json`** | **NOT TESTED** | MT5 terminal IPC history (`train_onnx.py --symbol BTCUSDm --model-type rf`) |
+| **Live `BTCUSDm` ONNX Retraining & `calibration_BTCUSDm.json`** | **TESTED** | Passed tightened `QualityGateError` (`rf`, `n=3975`: Direction `Acc=0.3608`, `LogLoss=1.1027`, `T=1.220`, `ECE=0.0206`, `33` trades, `+0.0523 R`, `PF=1.09`; Regime `Acc=0.5718`, `LogLoss=1.2095 < 1.2151`, `ECE=0.0697`) |

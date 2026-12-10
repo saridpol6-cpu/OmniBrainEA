@@ -28,6 +28,9 @@
 #property tester_file "Models\\ob_maat_regime_v1.onnx"
 #property tester_file "Models\\manifest.json"
 #property tester_file "Models\\calibration.json"
+#property tester_file "Models\\ob_maat_direction_BTCUSDm_v1.onnx"
+#property tester_file "Models\\ob_maat_regime_BTCUSDm_v1.onnx"
+#property tester_file "Models\\calibration_BTCUSDm.json"
 
 //--- Core & Diagnostics
 //+------------------------------------------------------------------+

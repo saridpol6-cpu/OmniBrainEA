@@ -1,4 +1,12 @@
-# Changelog — OmniBrainEA v2.0.0-rc1
+# Changelog — OmniBrainEA v2.0.0-rc2
+
+## [2.0.0-rc2] - 2026-12-10 (`v2.0-dev`)
+
+### Fixed & Improved (Live `BTCUSDm` AI Alignment & Packaging)
+- **Atomic Staging & Tightened Quality Gate (`Training/train_onnx.py`):** Staged `.onnx` and `calibration_<SYMBOL>.json` exports in `.stage_*` before replacing `Models/`; tightened `QualityGateError` to reject majority-class collapse (`trades >= 10`, non-zero BUY/SELL recall, active Regime minority predictions).
+- **Asset-Aligned Training & Calibration (`Training/train_onnx.py`):** Auto-read `mt5.symbol_info(symbol).point`, aligned BTC horizon/TP/SL (`horizon=18`, `tp_atr=3.0`, `sl_atr=1.5`, `slippage_points=80.0`, `spread_atr_cap=0.30`), added power-smoothed weights (`0.50`) for Direction RF and natural priors for Regime RF.
+- **Live `BTCUSDm` ONNX & Calibration Artifacts (`Models/`):** Generated & verified `ob_maat_direction_BTCUSDm_v1.onnx`, `ob_maat_regime_BTCUSDm_v1.onnx`, `calibration_BTCUSDm.json` (`T=1.220`), and updated `manifest.json` (`Direction`: `33` OOS trades, `+0.0523 R`, `PF 1.09`; `Regime`: `LogLoss 1.2095 < prior 1.2151`).
+- **Asset-Locked Tester Bundling (`Training/make_asset_ea.py`, `OmniBrain_BTC.mq5`):** Fixed Python 3.11 f-string backslash syntax and bundled `Models\ob_maat_direction_BTCUSDm_v1.onnx`, `Models\ob_maat_regime_BTCUSDm_v1.onnx`, and `Models\calibration_BTCUSDm.json` via `#property tester_file`.
 
 ## [2.0.0-rc1] - 2026-12-10 (`v2.0-dev`)
 

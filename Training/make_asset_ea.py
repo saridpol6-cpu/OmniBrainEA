@@ -126,6 +126,19 @@ def inject(text: str, asset: str, cfg: dict[str, object], version: str, core: st
             described = True
             continue
 
+        if line.startswith('#property tester_file "Models\\\\calibration.json"'):
+            out.append(line)
+            root_dir = Path(__file__).resolve().parent.parent
+            for rel in (
+                f"Models/ob_maat_direction_{asset}USDm_v1.onnx",
+                f"Models/ob_maat_regime_{asset}USDm_v1.onnx",
+                f"Models/calibration_{asset}USDm.json",
+            ):
+                if (root_dir / rel).exists():
+                    win_rel = rel.replace("/", "\\\\")
+                    out.append(f'#property tester_file "{win_rel}"')
+            continue
+
         if line.startswith(BUNDLE_MARK) and not defines_written:
             defines_written = True
             out.extend(

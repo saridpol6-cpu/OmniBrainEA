@@ -263,15 +263,181 @@
   "symbol_models": {
     "BTCUSDm": {
       "symbol": "BTCUSDm",
+      "calibration_file": "Models/calibration_BTCUSDm.json",
       "direction": {
         "file": "Models/ob_maat_direction_BTCUSDm_v1.onnx",
         "version": "1.0.0",
-        "sha256": "b93fac70e8368a73169fdfb571c69ec591b1cce5b294ba4e10617c64b86b8440"
+        "sha256": "6c22fa491355d8ff073eb5aa759087bac3ff2f5c266625d9486a120307457dfd",
+        "temperature": 1.22,
+        "metrics": {
+          "model_type": "rf",
+          "test_acc": 0.3607547169811321,
+          "test_acc_raw": 0.3607547169811321,
+          "test_precision_macro": 0.3309026823170163,
+          "test_recall_macro": 0.3330308060392189,
+          "test_f1_macro": 0.2647815765129513,
+          "test_log_loss": 1.1026911532770836,
+          "prior_log_loss": 1.0977890174078035,
+          "test_brier": 0.6691236425784202,
+          "test_ece": 0.020560406300470985,
+          "val_log_loss": 1.0909640311858388,
+          "majority_baseline_acc": 0.3708176100628931,
+          "test_class_counts": [
+            1171,
+            1330,
+            1474
+          ],
+          "trading": {
+            "trades": 33,
+            "win_rate": 0.36363636363636365,
+            "expectancy_r": 0.05229099234951484,
+            "net_profit_r": 1.72560274753399,
+            "max_dd_r": 15.593026840293016,
+            "profit_factor": 1.0919907493985357
+          },
+          "wfv_folds": [
+            {
+              "fold": 1,
+              "n_train": 7967,
+              "n_val": 1461,
+              "n_test": 1479,
+              "acc": 0.3793103448275862,
+              "precision_macro": 0.35113129580872676,
+              "recall_macro": 0.3342140933592835,
+              "f1_macro": 0.32696500341639667,
+              "log_loss": 1.092095202905177,
+              "brier": 0.6623633132052051,
+              "ece": 0.026682578355853137,
+              "temperature": 4.0,
+              "trading": {
+                "trades": 0,
+                "win_rate": 0.0,
+                "expectancy_r": 0.0,
+                "net_profit_r": 0.0,
+                "max_dd_r": 0.0,
+                "profit_factor": 0.0
+              }
+            },
+            {
+              "fold": 2,
+              "n_train": 10961,
+              "n_val": 1461,
+              "n_test": 1479,
+              "acc": 0.4070317782285328,
+              "precision_macro": 0.3303598260554524,
+              "recall_macro": 0.34071401192128153,
+              "f1_macro": 0.2923350879068664,
+              "log_loss": 1.086444607881916,
+              "brier": 0.6582738973830694,
+              "ece": 0.041174840735777284,
+              "temperature": 1.54,
+              "trading": {
+                "trades": 4,
+                "win_rate": 0.0,
+                "expectancy_r": -0.3418790798167724,
+                "net_profit_r": -1.3675163192670896,
+                "max_dd_r": 1.3675163192670896,
+                "profit_factor": 0.0
+              }
+            },
+            {
+              "fold": 3,
+              "n_train": 13955,
+              "n_val": 1461,
+              "n_test": 1479,
+              "acc": 0.4117647058823529,
+              "precision_macro": 0.39006477080531593,
+              "recall_macro": 0.34438857383670857,
+              "f1_macro": 0.26580235707206906,
+              "log_loss": 1.0866313430713717,
+              "brier": 0.6580626873090853,
+              "ece": 0.029523123910848503,
+              "temperature": 1.06,
+              "trading": {
+                "trades": 0,
+                "win_rate": 0.0,
+                "expectancy_r": 0.0,
+                "net_profit_r": 0.0,
+                "max_dd_r": 0.0,
+                "profit_factor": 0.0
+              }
+            }
+          ],
+          "quality_gate_passed": true
+        }
       },
       "regime": {
         "file": "Models/ob_maat_regime_BTCUSDm_v1.onnx",
         "version": "1.0.0",
-        "sha256": "1d71e5dce36a799ecdb5f9a3cdca3bd2c6612bf38da0362a3c2345020d1a87c0"
+        "sha256": "36dacc1a07b2baf4f9c783be02234a3ebc8052aba200b88803cc183f7014a960",
+        "temperature": 1.0,
+        "metrics": {
+          "model_type": "rf",
+          "test_acc": 0.5718238993710691,
+          "test_acc_raw": 0.5718238993710691,
+          "test_precision_macro": 0.17707438747158372,
+          "test_recall_macro": 0.20066313252086396,
+          "test_f1_macro": 0.1481749996783725,
+          "test_log_loss": 1.209537724272507,
+          "prior_log_loss": 1.2151123766613885,
+          "test_brier": 0.6143437302246093,
+          "test_ece": 0.06968316906975924,
+          "val_log_loss": 1.1006789888963175,
+          "majority_baseline_acc": 0.5725786163522013,
+          "test_class_counts": [
+            2276,
+            405,
+            474,
+            88,
+            732
+          ],
+          "trading": {},
+          "wfv_folds": [
+            {
+              "fold": 1,
+              "n_train": 7967,
+              "n_val": 1461,
+              "n_test": 1479,
+              "acc": 0.6558485463150777,
+              "precision_macro": 0.24387388926862613,
+              "recall_macro": 0.209375,
+              "f1_macro": 0.17588855039350088,
+              "log_loss": 1.0431932096680367,
+              "brier": 0.5134865379576328,
+              "ece": 0.037640065926908536,
+              "temperature": 0.94
+            },
+            {
+              "fold": 2,
+              "n_train": 10961,
+              "n_val": 1461,
+              "n_test": 1479,
+              "acc": 0.6260987153482083,
+              "precision_macro": 0.3251691474966171,
+              "recall_macro": 0.20096153846153847,
+              "f1_macro": 0.15588807451610526,
+              "log_loss": 1.1078536948401383,
+              "brier": 0.562023781016072,
+              "ece": 0.04586425415254462,
+              "temperature": 0.96
+            },
+            {
+              "fold": 3,
+              "n_train": 13955,
+              "n_val": 1461,
+              "n_test": 1479,
+              "acc": 0.6132521974306964,
+              "precision_macro": 0.1603169651213577,
+              "recall_macro": 0.19992054258066347,
+              "f1_macro": 0.15764655474397613,
+              "log_loss": 1.1097770175930288,
+              "brier": 0.5653927784524051,
+              "ece": 0.07229894432970886,
+              "temperature": 0.96
+            }
+          ],
+          "quality_gate_passed": true
+        }
       }
     }
   }

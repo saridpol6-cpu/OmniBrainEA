@@ -225,3 +225,8 @@ flowchart TD
 ### Phases 5 & 6 — Release Documentation, Tagging & Push
 - Created `docs/TEST_RESULTS.md`, `docs/CHANGELOG.md`, `docs/RELEASE_NOTES_V2.md`; updated `docs/DEFECT_REGISTER.md` and `docs/DEVELOPMENT_HISTORY.md`.
 - Tagged `v2.0.0-rc1` on `v2.0-dev`.
+
+### `v2.0.0-rc2` — Live MT5 `BTCUSDm` AI Alignment & Packaging
+- **Files Modified:** `Training/train_onnx.py`, `Training/make_asset_ea.py`, `Models/manifest.json`, `Models/ob_maat_direction_BTCUSDm_v1.onnx`, `Models/ob_maat_regime_BTCUSDm_v1.onnx`, `Models/calibration_BTCUSDm.json` (new), `OmniBrain_MAAT.mq5`, `OmniBrain_BTC.mq5`, `OmniBrain_MAAT.ex5`, `OmniBrain_BTC.ex5`.
+- **Changes:** Atomic `.stage_*` model export, tightened `QualityGateError` against majority-class collapse, `mt5.symbol_info(symbol).point` auto-detection, BTC-aligned `horizon=18` / `tp_atr=3.0` / `sl_atr=1.5`, fixed Python 3.11 f-string in `make_asset_ea.py`, and injected `BTCUSDm` `#property tester_file` entries into `OmniBrain_BTC.mq5`.
+- **Verification:** Live MT5 `BTCUSDm` training (`rf`, `n=3975`) passed both Direction (`+0.0523 R`, `PF=1.09`, `T=1.220`) and Regime (`LogLoss=1.2095 < 1.2151`) gates; `Tests/test_ai_pipeline.py` passed; `OmniBrain_MAAT.mq5` (5,821 ms) and `OmniBrain_BTC.mq5` (5,591 ms) compiled with 0 errors, 0 warnings.

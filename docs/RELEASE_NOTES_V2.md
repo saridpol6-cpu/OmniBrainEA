@@ -1,13 +1,13 @@
-# OmniBrainEA v2.0.0-rc1 — Release Notes
+# OmniBrainEA v2.0.0-rc2 — Release Notes
 
-**Release Candidate:** `v2.0.0-rc1` (Branch: `v2.0-dev`, Core EA: `1.6.0`, Asset-Locked BTC EA: `1.0.0`)  
+**Release Candidate:** `v2.0.0-rc2` (Branch: `v2.0-dev`, Core EA: `1.6.0`, Asset-Locked BTC EA: `1.0.0`)  
 **Date:** `2026-12-10`
 
 ---
 
 ## 1. Release Highlights
 
-`v2.0.0-rc1` resolves all **10 Critical Defects** (`DEF-001`–`DEF-010`) and 16 secondary defects identified in the Phase 0 multi-agent audit:
+`v2.0.0-rc2` resolves all **10 Critical Defects** (`DEF-001`–`DEF-010`), 16 secondary defects, and includes live MT5 `BTCUSDm` ONNX retraining (`Models/calibration_BTCUSDm.json`, `T=1.220`) with `OmniBrain_BTC.mq5` `#property tester_file` bundling:
 1. **Restart-Safe Risk & Drawdown Protection (`DEF-001`):** Account peak equity, daily start/peak equity, server day key, drawdown emergency locks, and latched Safe Mode persist across EA reloads, terminal restarts, and VPS reboots via `GlobalVariablesFlush()` + atomic disk backup.
 2. **Protected Hedges & Account-Level Exposure (`DEF-002`, `RISK-003`–`007`):** Mandatory hard SL (`suggested_sl`) and pre-trade open-risk gating on all hedges and grids, plus account-wide exposure scanning and Safe Mode hysteresis.
 3. **Idempotent Order Execution (`DEF-003`, `DEF-004`, `EXEC-03`–`07`):** Timeout/connection errors reconcile against server state instead of blindly retrying; `SPREAD_MODE_AUTO_HIST` is no longer clamped to `50.0` points; partial fills, `0.25` volume steps, and commissions are handled accurately.
@@ -25,4 +25,3 @@
 > 2. **Strategy Tester Real-Tick Backtest** (`BTCUSDm` M5 per `docs/TEST_PLAN.md` §5).
 > 3. **Demo Forward Test** verifying order execution, hedge SL, and restart persistence.
 > 4. **Windows Server 2016 1 GB RAM VPS Benchmark** confirming live `terminal64.exe` WorkingSet `< 768 MB`.
-> 5. **Live `BTCUSDm` ONNX Retraining** (`python Training/train_onnx.py --symbol BTCUSDm --model-type rf`) to generate `Models/calibration_BTCUSDm.json`.

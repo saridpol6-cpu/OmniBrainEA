@@ -35,6 +35,62 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def apply_temperature(probs: np.ndarray, temperature: float) -> np.ndarray:
+    """Power/temperature scaling on already-normalized class probabilities."""
+    t = max(float(temperature), 1e-3)
+    logits = np.log(np.clip(np.asarray(probs, dtype=np.float64), 1e-12, 1.0)) / t
+    logits -= logits.max(axis=1, keepdims=True)
+    exp = np.exp(logits)
+    return exp / exp.sum(axis=1, keepdims=True)
+
+
+def fit_temperature(probs: np.ndarray, y: np.ndarray, n_classes: int) -> tuple[float, float]:
+    """Fit one temperature on the validation split by minimizing log-loss.
+
+    Returns (temperature, validation_log_loss). The EA applies the same power
+    scaling locally (Include/AI/Direction.mqh -> Calibrate()).
+    """
+    labels = list(range(n_classes))
+    grid = np.linspace(0.20, 4.00, 191)
+    best_t, best_loss = 1.0, float("inf")
+    for t in grid:
+        loss = float(log_loss(y, apply_temperature(probs, t), labels=labels))
+        if loss < best_loss:
+            best_loss, best_t = loss, float(t)
+    return best_t, best_loss
+
+
+def brier_score_multiclass(probs: np.ndarray, y: np.ndarray, n_classes: int) -> float:
+    onehot = np.zeros_like(probs)
+    onehot[np.arange(len(y)), y] = 1.0
+    return float(np.mean(np.sum((probs - onehot) ** 2, axis=1)))
+
+
+def expected_calibration_error(probs: np.ndarray, y: np.ndarray, bins: int = 10) -> float:
+    """Top-label ECE: how far confidence is from observed accuracy."""
+    conf = probs.max(axis=1)
+    pred = probs.argmax(axis=1)
+    hit = (pred == y).astype(np.float64)
+    edges = np.linspace(0.0, 1.0, bins + 1)
+    total = float(len(y))
+    ece = 0.0
+    for i in range(bins):
+        if i == 0:
+            mask = (conf >= edges[i]) & (conf <= edges[i + 1])
+        else:
+            mask = (conf > edges[i]) & (conf <= edges[i + 1])
+        if not mask.any():
+            continue
+        ece += (mask.sum() / total) * abs(hit[mask].mean() - conf[mask].mean())
+    return float(ece)
+
+
+def balanced_sample_weight(y: np.ndarray, n_classes: int) -> np.ndarray:
+    counts = np.bincount(y, minlength=n_classes).astype(np.float64)
+    per_class = len(y) / (n_classes * np.maximum(counts, 1.0))
+    return per_class[y]
+
+
 def default_common_files_dir() -> Path:
     appdata = os.environ.get("APPDATA", "")
     if appdata:
@@ -58,6 +114,24 @@ def copy_models_to_dir(src_dir: Path, dst_dir: Path, filenames: list[str]) -> li
         os.replace(tmp, dst)
         copied.append(dst)
     return copied
+
+
+def write_calibration_file(out_dir: Path, symbol: str, temperatures: dict[str, float], metrics: dict[str, dict]) -> Path:
+    """Write Models/calibration_<SYMBOL>.json read by the EA at init/hot-reload."""
+    sym_token = sanitize_symbol_token(symbol)
+    payload = {
+        "schema": "1.0.0",
+        "system": "OB-MAAT",
+        "symbol": symbol,
+        "direction_temperature": round(float(temperatures["direction"]), 6),
+        "regime_temperature": round(float(temperatures["regime"]), 6),
+        "metrics": metrics,
+    }
+    path = out_dir / f"calibration_{sym_token}.json"
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+    return path
 
 
 def sync_model_artifacts(
@@ -227,7 +301,7 @@ def export_onnx(model, n_features: int, output_name: str, out_path: Path):
     print(f"Verified ONNX export: {out_path.name} -> input (1,{n_features}), output {res.shape}")
 
 
-def train_and_evaluate(X: np.ndarray, y: np.ndarray, expected_classes: int, name: str, out_name: str, out_path: Path):
+def train_and_evaluate(X: np.ndarray, y: np.ndarray, expected_classes: int, name: str, out_name: str, out_path: Path) -> dict:
     n = len(X)
     i_tr = int(n * 0.60)
     i_val = int(n * 0.80)
@@ -235,32 +309,69 @@ def train_and_evaluate(X: np.ndarray, y: np.ndarray, expected_classes: int, name
     X_val, y_val = X[i_tr:i_val], y[i_tr:i_val]
     X_te, y_te = X[i_val:], y[i_val:]
 
+    labels = list(range(expected_classes))
+
     clf = Pipeline([
         ("scaler", StandardScaler()),
         ("mlp", MLPClassifier(
             hidden_layer_sizes=(64, 32),
             activation="relu",
             alpha=1e-3,
-            max_iter=200,
-            early_stopping=True,
-            validation_fraction=0.1,
+            max_iter=300,
+            early_stopping=False,
+            n_iter_no_change=15,
             random_state=42,
         )),
     ])
-    clf.fit(X_tr, y_tr)
-    assert len(clf.classes_) == expected_classes, f"{name}: expected {expected_classes} classes, got {clf.classes_}"
+    # Balanced class weights: HOLD usually dominates, which biases the direction head
+    clf.fit(X_tr, y_tr, mlp__sample_weight=balanced_sample_weight(y_tr, expected_classes))
+    if len(clf.classes_) != expected_classes:
+        found = [int(c) for c in clf.classes_]
+        missing = [c for c in range(expected_classes) if c not in found]
+        raise RuntimeError(
+            f"{name}: expected {expected_classes} classes, got {found} (missing {missing}). "
+            "Use more history or fewer label thresholds so every class appears in the training split."
+        )
 
     val_prob = clf.predict_proba(X_val)
-    te_prob = clf.predict_proba(X_te)
-    te_pred = clf.predict(X_te)
-    te_acc = accuracy_score(y_te, te_pred)
+    temperature, val_loss_cal = fit_temperature(val_prob, y_val, expected_classes)
+
+    raw_te_prob = clf.predict_proba(X_te)
+    te_prob = apply_temperature(raw_te_prob, temperature)
+    raw_te_pred = clf.predict(X_te)
+    cal_te_pred = te_prob.argmax(axis=1)
+
+    raw_acc = float(accuracy_score(y_te, raw_te_pred))
+    cal_acc = float(accuracy_score(y_te, cal_te_pred))
+    cal_loss = float(log_loss(y_te, te_prob, labels=labels))
+    brier = brier_score_multiclass(te_prob, y_te, expected_classes)
+    ece = expected_calibration_error(te_prob, y_te)
+
+    counts = np.bincount(y_te, minlength=expected_classes)
+    baseline_acc = float(counts.max() / max(len(y_te), 1))
+
     print(f"\n=== {name} OOS Test Metrics (n={len(X_te)}) ===")
-    print(f"Val LogLoss: {log_loss(y_val, val_prob, labels=list(range(expected_classes))):.4f}")
-    print(f"Test Acc: {te_acc:.4f} | Test LogLoss: {log_loss(y_te, te_prob, labels=list(range(expected_classes))):.4f}")
-    print(classification_report(y_te, te_pred, zero_division=0))
+    print(f"Class balance (test): {counts.tolist()}")
+    print(f"Temperature: {temperature:.3f} | Val LogLoss (calibrated): {val_loss_cal:.4f}")
+    print(f"Test Acc: {cal_acc:.4f} (raw {raw_acc:.4f}) | Test LogLoss: {cal_loss:.4f}")
+    print(f"Test Brier: {brier:.4f} | Top-label ECE: {ece:.4f} | Majority baseline acc: {baseline_acc:.4f}")
+    if cal_acc < baseline_acc:
+        print(f"WARNING: {name} test accuracy is below the majority-class baseline; treat this model as low quality.")
+    print(classification_report(y_te, cal_te_pred, zero_division=0))
 
     export_onnx(clf, X.shape[1], out_name, out_path)
-    return sha256_file(out_path), float(te_acc)
+    return {
+        "sha256": sha256_file(out_path),
+        "temperature": temperature,
+        "test_acc": cal_acc,
+        "test_acc_raw": raw_acc,
+        "test_log_loss": cal_loss,
+        "test_brier": brier,
+        "test_ece": ece,
+        "val_log_loss": val_loss_cal,
+        "majority_baseline_acc": baseline_acc,
+        "test_class_counts": [int(c) for c in counts],
+    }
 
 
 def run_training(
@@ -310,8 +421,17 @@ def run_training(
     dir_filename = f"ob_maat_direction_{sym_token}_v1.onnx"
     reg_filename = f"ob_maat_regime_{sym_token}_v1.onnx"
 
-    dir_sha, dir_acc = train_and_evaluate(X24, y_dir, 3, f"Direction ({sym_token})", "probabilities", out_dir / dir_filename)
-    reg_sha, reg_acc = train_and_evaluate(X24, y_reg, 5, f"Regime ({sym_token})", "regime_probs", out_dir / reg_filename)
+    dir_res = train_and_evaluate(X24, y_dir, 3, f"Direction ({sym_token})", "probabilities", out_dir / dir_filename)
+    reg_res = train_and_evaluate(X24, y_reg, 5, f"Regime ({sym_token})", "regime_probs", out_dir / reg_filename)
+    dir_sha, dir_acc = dir_res["sha256"], dir_res["test_acc"]
+    reg_sha, reg_acc = reg_res["sha256"], reg_res["test_acc"]
+    calibration_path = write_calibration_file(
+        out_dir,
+        symbol,
+        {"direction": dir_res["temperature"], "regime": reg_res["temperature"]},
+        {"direction": dir_res, "regime": reg_res},
+    )
+    print(f"Wrote calibration file {calibration_path.name}")
 
     if manifest_path.exists():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -327,15 +447,20 @@ def run_training(
     symbol_models = manifest.setdefault("symbol_models", {})
     symbol_models[sym_token] = {
         "symbol": symbol,
+        "calibration_file": f"Models/{calibration_path.name}",
         "direction": {
             "file": f"Models/{dir_filename}",
             "version": "1.0.0",
             "sha256": dir_sha,
+            "temperature": round(dir_res["temperature"], 6),
+            "metrics": {k: v for k, v in dir_res.items() if k not in ("sha256", "temperature")},
         },
         "regime": {
             "file": f"Models/{reg_filename}",
             "version": "1.0.0",
             "sha256": reg_sha,
+            "temperature": round(reg_res["temperature"], 6),
+            "metrics": {k: v for k, v in reg_res.items() if k not in ("sha256", "temperature")},
         },
     }
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
@@ -349,7 +474,7 @@ def run_training(
         effective_common = common_files or (default_common_files_dir() if is_repo_out else None)
         copied = sync_model_artifacts(
             src_dir=out_dir,
-            filenames=[dir_filename, reg_filename, "manifest.json"],
+            filenames=[dir_filename, reg_filename, calibration_path.name, "manifest.json"],
             repo_models=None,
             common_files=effective_common,
             terminal_data_path=terminal_data_path,
@@ -366,6 +491,12 @@ def run_training(
         "reg_sha256": reg_sha,
         "dir_acc": dir_acc,
         "reg_acc": reg_acc,
+        "dir_temperature": dir_res["temperature"],
+        "reg_temperature": reg_res["temperature"],
+        "dir_brier": dir_res["test_brier"],
+        "dir_ece": dir_res["test_ece"],
+        "dir_baseline_acc": dir_res["majority_baseline_acc"],
+        "calibration_file": calibration_path.name,
     }
 
 

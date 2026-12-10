@@ -38,6 +38,9 @@ PROP_VERSION_RE = re.compile(r'^(\s*#property\s+version\s+)"[^"]*"(.*)$')
 VERSION_HISTORY_LINES = [
     "//|                                                                  |",
     "//| Version History:                                                 |",
+    "//|   v1.5.0 (2026-12-10) - AI quality: probability calibration,     |",
+    "//|                         confidence/edge-margin gate & model     |",
+    "//|                         validation report (Brier/ECE/baseline)  |",
     "//|   v1.4.0 (2026-12-10) - Per-asset behavior profiles (BTC/XAU/XAG/|",
     "//|                         US30/USOIL), historical spread &         |",
     "//|                         deviation modes, training period &       |",

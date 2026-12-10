@@ -68,6 +68,12 @@ def process_request(req_path: Path, common_files: Path, repo_root: Path, cli_ter
                 "reg_sha256": metrics["reg_sha256"],
                 "dir_acc": round(metrics["dir_acc"], 6),
                 "reg_acc": round(metrics["reg_acc"], 6),
+                "dir_temperature": round(metrics["dir_temperature"], 6),
+                "reg_temperature": round(metrics["reg_temperature"], 6),
+                "dir_brier": round(metrics["dir_brier"], 6),
+                "dir_ece": round(metrics["dir_ece"], 6),
+                "dir_baseline_acc": round(metrics["dir_baseline_acc"], 6),
+                "calibration_file": f"Models/{metrics['calibration_file']}",
                 "error": "",
             },
         )

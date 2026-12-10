@@ -4,6 +4,9 @@
 //|                  Shared Enums, Structs, Constants & Invariants   |
 //|                                                                  |
 //| Version History:                                                 |
+//|   v1.5.0 (2026-12-10) - AI quality: probability calibration,     |
+//|                         confidence/edge-margin gate & model     |
+//|                         validation report (Brier/ECE/baseline)  |
 //|   v1.4.0 (2026-12-10) - Per-asset behavior profiles (BTC/XAU/XAG/|
 //|                         US30/USOIL), historical spread &         |
 //|                         deviation modes, strategy weighting &    |
@@ -24,7 +27,7 @@
 //+------------------------------------------------------------------+
 #define OB_MAAT_NAME                "OMNIBRAIN AI | MULTI-ASSET ADAPTIVE TRADER"
 #define OB_MAAT_SHORT_NAME          "OB-MAAT"
-#define OB_MAAT_VERSION             "1.4.0"
+#define OB_MAAT_VERSION             "1.5.0"
 
 // Hard architectural invariants (cannot be overridden by AI or UI)
 #define OB_INVARIANT_SINGLE_SYMBOL  true
@@ -45,6 +48,13 @@
 #define OB_CONF_OBSERVE_MIN         55.0
 #define OB_CONF_CANDIDATE_MIN       65.0
 #define OB_CONF_HIGH_MIN            75.0
+
+// AI advisory quality gates (calibrated probabilities only)
+#define OB_AI_MIN_EDGE_MARGIN       0.10   // Min gap between top-1 and top-2 probability
+#define OB_AI_AGREE_PROB_MIN        0.40   // Min calibrated probability to support a setup
+#define OB_AI_OPPOSE_PROB_MIN       0.55   // Min calibrated probability to penalize a setup
+#define OB_AI_CALIBRATION_MIN_T     0.05   // Temperature clamp (lower = sharper)
+#define OB_AI_CALIBRATION_MAX_T     5.00   // Temperature clamp (higher = flatter)
 
 //+------------------------------------------------------------------+
 //| Shared Status Vocabulary                                         |
@@ -513,6 +523,9 @@ struct AIStatusInfo
    double                  prob_buy;
    double                  prob_sell;
    double                  prob_hold;
+   double                  prob_confidence;   // Top-1 calibrated probability
+   double                  prob_margin;       // Top-1 minus Top-2 calibrated probability
+   double                  calibration_temp;  // Temperature used for calibration (1.0 = raw)
    ENUM_REGIME_TYPE        ai_regime;
    ENUM_AI_RECOVERY_ACTION ai_recovery;
    double                  inference_ms;
@@ -527,6 +540,9 @@ struct AIStatusInfo
       prob_buy          = 0.0;
       prob_sell         = 0.0;
       prob_hold         = 0.0;
+      prob_confidence   = 0.0;
+      prob_margin       = 0.0;
+      calibration_temp  = 1.0;
       ai_regime         = REGIME_UNKNOWN;
       ai_recovery       = AI_REC_HOLD;
       inference_ms      = 0.0;

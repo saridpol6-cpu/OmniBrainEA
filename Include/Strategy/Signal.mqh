@@ -214,21 +214,24 @@ public:
       if(has_conflict)
          conf -= 12.0;
 
-      // Advisory AI adjustment (never overrides hard blocks or RiskGate)
-      if(ai.status == STATUS_ACTIVE)
+      // Advisory AI adjustment (never overrides hard blocks or RiskGate).
+      // Uses calibrated probabilities and only acts when the AI call is decisive
+      // (top-1 vs top-2 gap >= OB_AI_MIN_EDGE_MARGIN); ambiguous AI output is ignored.
+      const double ai_margin = MathMax(0.0, ai.prob_margin);
+      if(ai.status == STATUS_ACTIVE && ai_margin >= OB_AI_MIN_EDGE_MARGIN)
       {
          if(chosen.direction == DIR_BUY)
          {
-            if(ai.prob_buy > 0.55)
-               conf += MathMin(8.0, (ai.prob_buy - 0.55) * 20.0);
-            else if(ai.prob_sell > 0.65)
+            if(ai.prob_buy >= OB_AI_AGREE_PROB_MIN && ai.prob_buy > ai.prob_sell)
+               conf += MathMin(8.0, (ai.prob_buy - OB_AI_AGREE_PROB_MIN) * 20.0);
+            else if(ai.prob_sell >= OB_AI_OPPOSE_PROB_MIN && ai.prob_sell > ai.prob_buy)
                conf -= 10.0;
          }
          else if(chosen.direction == DIR_SELL)
          {
-            if(ai.prob_sell > 0.55)
-               conf += MathMin(8.0, (ai.prob_sell - 0.55) * 20.0);
-            else if(ai.prob_buy > 0.65)
+            if(ai.prob_sell >= OB_AI_AGREE_PROB_MIN && ai.prob_sell > ai.prob_buy)
+               conf += MathMin(8.0, (ai.prob_sell - OB_AI_AGREE_PROB_MIN) * 20.0);
+            else if(ai.prob_buy >= OB_AI_OPPOSE_PROB_MIN && ai.prob_buy > ai.prob_sell)
                conf -= 10.0;
          }
       }

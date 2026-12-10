@@ -20,8 +20,40 @@ private:
    double           m_prob_buy;
    double           m_prob_sell;
    double           m_prob_hold;
+   double           m_prob_confidence;
+   double           m_prob_margin;
+   double           m_temperature;
    string           m_direction_label;
    string           m_last_error;
+
+   // Temperature (power) calibration: softens or sharpens raw probabilities
+   void             Calibrate(double &p_buy, double &p_sell, double &p_hold) const
+   {
+      if(MathAbs(m_temperature - 1.0) < 1e-9 || m_temperature <= 0.0)
+         return; // Raw probabilities (identical to v1.4.0 behaviour)
+
+      const double inv_t = 1.0 / m_temperature;
+      const double e_buy  = MathPow(MathMax(p_buy, 1e-12), inv_t);
+      const double e_sell = MathPow(MathMax(p_sell, 1e-12), inv_t);
+      const double e_hold = MathPow(MathMax(p_hold, 1e-12), inv_t);
+      const double e_sum  = e_buy + e_sell + e_hold;
+
+      if(!MathIsValidNumber(e_sum) || e_sum <= 1e-12)
+         return; // Keep raw probabilities when calibration degenerates
+
+      p_buy  = e_buy / e_sum;
+      p_sell = e_sell / e_sum;
+      p_hold = e_hold / e_sum;
+   }
+
+   void             UpdateConfidence()
+   {
+      const double top1   = MathMax(m_prob_buy, m_prob_sell);
+      const double p_top  = MathMax(top1, m_prob_hold);
+      const double second = MathMin(MathMax(m_prob_buy, m_prob_sell), m_prob_hold);
+      m_prob_confidence   = p_top;
+      m_prob_margin       = MathMax(0.0, p_top - second);
+   }
 
    bool             ValidateAndNormalizeProbs(const float &raw[], double &p_buy, double &p_sell, double &p_hold)
    {
@@ -60,6 +92,9 @@ public:
       m_prob_buy        = 0.0;
       m_prob_sell       = 0.0;
       m_prob_hold       = 0.0;
+      m_prob_confidence = 0.0;
+      m_prob_margin     = 0.0;
+      m_temperature     = 1.0;
       m_direction_label = "HOLD";
       m_last_error      = "";
    }
@@ -72,7 +107,8 @@ public:
    bool             Init(const string model_path = "Models/ob_maat_direction_v1.onnx",
                          const string expected_sha256 = "",
                          const string model_version = "1.0.0",
-                         const bool required = true)
+                         const bool required = true,
+                         const double temperature = 1.0)
    {
       ONNXModelSpec spec;
       spec.Reset();
@@ -90,7 +126,12 @@ public:
       m_prob_buy        = 0.0;
       m_prob_sell       = 0.0;
       m_prob_hold       = 0.0;
+      m_prob_confidence = 0.0;
+      m_prob_margin     = 0.0;
       m_direction_label = "HOLD";
+      m_temperature     = 1.0;
+      if(MathIsValidNumber(temperature) && temperature > 0.0)
+         m_temperature = MathMax(OB_AI_CALIBRATION_MIN_T, MathMin(OB_AI_CALIBRATION_MAX_T, temperature));
 
       bool ok = m_runner.Init(spec);
       m_last_error = m_runner.GetLastErrorText();
@@ -125,9 +166,12 @@ public:
       if(!ValidateAndNormalizeProbs(raw_out, pb, ps, ph))
          return false;
 
+      Calibrate(pb, ps, ph);
+
       m_prob_buy  = pb;
       m_prob_sell = ps;
       m_prob_hold = ph;
+      UpdateConfidence();
 
       if(m_prob_buy > m_prob_sell && m_prob_buy > m_prob_hold)
          m_direction_label = "BUY";
@@ -147,7 +191,16 @@ public:
    string             GetDirectionLabel() const  { return m_direction_label; }
    double             GetProbBuy() const         { return m_prob_buy; }
    double             GetProbSell() const        { return m_prob_sell; }
-   double             GetProbHold() const        { return m_prob_hold; }
+      double             GetProbHold() const         { return m_prob_hold; }
+   double             GetConfidence() const       { return m_prob_confidence; }
+   double             GetEdgeMargin() const       { return m_prob_margin; }
+   double             GetTemperature() const      { return m_temperature; }
+
+   // True only when the calibrated direction call is decisive enough to advise
+   bool               IsDecisive(const double min_margin = OB_AI_MIN_EDGE_MARGIN) const
+   {
+      return (m_runner.IsActive() && m_prob_margin >= min_margin);
+   }
    double             GetLastInferenceMs() const { return m_runner.GetLastInferenceMs(); }
    datetime           GetLastInferenceAt() const { return m_runner.GetLastInferenceAt(); }
    string             GetLastErrorText() const   { return (StringLen(m_last_error) > 0) ? m_last_error : m_runner.GetLastErrorText(); }

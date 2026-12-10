@@ -207,7 +207,8 @@ public:
       string dir_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_direction", _Symbol);
       string reg_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_regime", _Symbol);
       string rec_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_recovery", _Symbol);
-      bool dir_ok  = m_direction.Init(dir_path, "", "1.0.0", onnx_required);
+      bool dir_ok  = m_direction.Init(dir_path, "", "1.0.0", onnx_required,
+                                      CONNXModelRunner::ResolveCalibrationTemperature("direction_temperature", _Symbol));
       bool reg_ok  = m_regime.Init(reg_path, "", "1.0.0", false);
       bool rec_ok  = m_recovery.Init(rec_path, "", "1.0.0", false);
 
@@ -240,7 +241,8 @@ public:
       string dir_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_direction", _Symbol);
       string reg_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_regime", _Symbol);
       string rec_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_recovery", _Symbol);
-      bool dir_ok = m_direction.Init(dir_path, dir_sha256, "1.0.0", m_onnx_required);
+      bool dir_ok = m_direction.Init(dir_path, dir_sha256, "1.0.0", m_onnx_required,
+                                     CONNXModelRunner::ResolveCalibrationTemperature("direction_temperature", _Symbol));
       bool reg_ok = m_regime.Init(reg_path, reg_sha256, "1.0.0", false);
       bool rec_ok = m_recovery.Init(rec_path, "", "1.0.0", false);
 
@@ -306,6 +308,9 @@ public:
       m_status_info.prob_buy          = m_direction.GetProbBuy();
       m_status_info.prob_sell         = m_direction.GetProbSell();
       m_status_info.prob_hold         = m_direction.GetProbHold();
+      m_status_info.prob_confidence   = m_direction.GetConfidence();
+      m_status_info.prob_margin       = m_direction.GetEdgeMargin();
+      m_status_info.calibration_temp  = m_direction.GetTemperature();
       m_status_info.ai_regime         = m_regime.GetRegime();
       m_status_info.ai_recovery       = m_recovery.GetAction();
       m_status_info.inference_ms      = m_direction.GetLastInferenceMs() + m_regime.GetLastInferenceMs() + m_recovery.GetLastInferenceMs();

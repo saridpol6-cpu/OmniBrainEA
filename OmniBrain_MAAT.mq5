@@ -4,6 +4,12 @@
 //|         Single-Symbol Institutional Multi-Asset Adaptive EA      |
 //|                                                                  |
 //| Version History:                                                 |
+//|   v1.5.0 (2026-12-10) - AI quality: probability calibration,     |
+//|                         confidence/edge-margin gate & model     |
+//|                         validation report (Brier/ECE/baseline)  |
+//|   v1.4.0 (2026-12-10) - Per-asset behavior profiles (BTC/XAU/   |
+//|                         XAG/US30/USOIL), historical spread &     |
+//|                         deviation, strategy weights              |
 //|   v1.3.0 (2026-12-10) - Per-asset/symbol ONNX model naming &     |
 //|                         fallback, auto-backup & version sync     |
 //|   v1.2.0 (2026-12-10) - Collapsible Dashboard, Adaptive Trailing |
@@ -13,16 +19,17 @@
 //|   v1.0.0 (2026-12-09) - Initial OB-MAAT institutional EA release |
 //+------------------------------------------------------------------+
 #property copyright "OB-MAAT"
-#property version   "1.40"
+#property version   "1.50"
 #property strict
 #property tester_file "Models\\ob_maat_direction_v1.onnx"
 #property tester_file "Models\\ob_maat_regime_v1.onnx"
 #property tester_file "Models\\manifest.json"
+#property tester_file "Models\\calibration.json"
 
 //--- Core & Diagnostics
 //+------------------------------------------------------------------+
 //| BUNDLED MODULES (35 headers in topological order)             |
-//| EA Version: v1.4.0 (#property version 1.40)                     |
+//| EA Version: v1.5.0 (#property version 1.50)                     |
 //+------------------------------------------------------------------+
 
 //=== BEGIN BUNDLED: Include/Core/Contracts.mqh ===
@@ -32,6 +39,9 @@
 //|                  Shared Enums, Structs, Constants & Invariants   |
 //|                                                                  |
 //| Version History:                                                 |
+//|   v1.5.0 (2026-12-10) - AI quality: probability calibration,     |
+//|                         confidence/edge-margin gate & model     |
+//|                         validation report (Brier/ECE/baseline)  |
 //|   v1.4.0 (2026-12-10) - Per-asset behavior profiles (BTC/XAU/XAG/|
 //|                         US30/USOIL), historical spread &         |
 //|                         deviation modes, strategy weighting &    |
@@ -50,7 +60,7 @@
 //+------------------------------------------------------------------+
 #define OB_MAAT_NAME                "OMNIBRAIN AI | MULTI-ASSET ADAPTIVE TRADER"
 #define OB_MAAT_SHORT_NAME          "OB-MAAT"
-#define OB_MAAT_VERSION             "1.4.0"
+#define OB_MAAT_VERSION             "1.5.0"
 
 // Hard architectural invariants (cannot be overridden by AI or UI)
 #define OB_INVARIANT_SINGLE_SYMBOL  true
@@ -71,6 +81,13 @@
 #define OB_CONF_OBSERVE_MIN         55.0
 #define OB_CONF_CANDIDATE_MIN       65.0
 #define OB_CONF_HIGH_MIN            75.0
+
+// AI advisory quality gates (calibrated probabilities only)
+#define OB_AI_MIN_EDGE_MARGIN       0.10   // Min gap between top-1 and top-2 probability
+#define OB_AI_AGREE_PROB_MIN        0.40   // Min calibrated probability to support a setup
+#define OB_AI_OPPOSE_PROB_MIN       0.55   // Min calibrated probability to penalize a setup
+#define OB_AI_CALIBRATION_MIN_T     0.05   // Temperature clamp (lower = sharper)
+#define OB_AI_CALIBRATION_MAX_T     5.00   // Temperature clamp (higher = flatter)
 
 //+------------------------------------------------------------------+
 //| Shared Status Vocabulary                                         |
@@ -539,6 +556,9 @@ struct AIStatusInfo
    double                  prob_buy;
    double                  prob_sell;
    double                  prob_hold;
+   double                  prob_confidence;   // Top-1 calibrated probability
+   double                  prob_margin;       // Top-1 minus Top-2 calibrated probability
+   double                  calibration_temp;  // Temperature used for calibration (1.0 = raw)
    ENUM_REGIME_TYPE        ai_regime;
    ENUM_AI_RECOVERY_ACTION ai_recovery;
    double                  inference_ms;
@@ -553,6 +573,9 @@ struct AIStatusInfo
       prob_buy          = 0.0;
       prob_sell         = 0.0;
       prob_hold         = 0.0;
+      prob_confidence   = 0.0;
+      prob_margin       = 0.0;
+      calibration_temp  = 1.0;
       ai_regime         = REGIME_UNKNOWN;
       ai_recovery       = AI_REC_HOLD;
       inference_ms      = 0.0;
@@ -3170,6 +3193,83 @@ public:
       return (StringLen(out) > 0) ? out : "UNKNOWN";
    }
 
+   // Minimal JSON number reader for Models/calibration*.json (no external parser needed)
+   static bool        ReadJsonNumber(const string rel_path, const string key, double &out_value)
+   {
+      out_value = 0.0;
+      int common_flag = 0;
+      if(FileIsExist(rel_path, 0))
+         common_flag = 0;
+      else if(FileIsExist(rel_path, FILE_COMMON))
+         common_flag = FILE_COMMON;
+      else
+         return false;
+
+      int fh = FileOpen(rel_path, FILE_READ | FILE_TXT | FILE_ANSI | common_flag);
+      if(fh == INVALID_HANDLE)
+         return false;
+
+      string txt = "";
+      while(!FileIsEnding(fh) && StringLen(txt) < 65536)
+         txt += FileReadString(fh) + "\n";
+      FileClose(fh);
+
+      const string needle = "\"" + key + "\"";
+      const int pos = StringFind(txt, needle);
+      if(pos < 0)
+         return false;
+
+      const int colon = StringFind(txt, ":", pos + StringLen(needle));
+      if(colon < 0)
+         return false;
+
+      int start = colon + 1;
+      const int len = StringLen(txt);
+      while(start < len)
+      {
+         const ushort ch = StringGetCharacter(txt, start);
+         if(ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n')
+            start++;
+         else
+            break;
+      }
+
+      int end = start;
+      while(end < len)
+      {
+         const ushort ch = StringGetCharacter(txt, end);
+         if((ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == '+' || ch == 'e' || ch == 'E')
+            end++;
+         else
+            break;
+      }
+
+      if(end <= start)
+         return false;
+
+      const double value = StringToDouble(StringSubstr(txt, start, end - start));
+      if(!MathIsValidNumber(value))
+         return false;
+
+      out_value = value;
+      return true;
+   }
+
+   // Resolve calibration temperature: per-symbol file first, then shared file
+   static double      ResolveCalibrationTemperature(const string key, const string symbol)
+   {
+      double value = 0.0;
+      const string sym_token = SanitizeSymbolToken(symbol);
+      if(StringLen(sym_token) > 0 && sym_token != "UNKNOWN")
+      {
+         if(ReadJsonNumber("Models/calibration_" + sym_token + ".json", key, value))
+            return MathMax(OB_AI_CALIBRATION_MIN_T, MathMin(OB_AI_CALIBRATION_MAX_T, value));
+      }
+      if(ReadJsonNumber("Models/calibration.json", key, value))
+         return MathMax(OB_AI_CALIBRATION_MIN_T, MathMin(OB_AI_CALIBRATION_MAX_T, value));
+      return 1.0; // No calibration available: raw probabilities
+   }
+
    static bool        ModelFileExists(const string rel_path)
    {
       if(StringLen(rel_path) == 0)
@@ -3529,8 +3629,40 @@ private:
    double           m_prob_buy;
    double           m_prob_sell;
    double           m_prob_hold;
+   double           m_prob_confidence;
+   double           m_prob_margin;
+   double           m_temperature;
    string           m_direction_label;
    string           m_last_error;
+
+   // Temperature (power) calibration: softens or sharpens raw probabilities
+   void             Calibrate(double &p_buy, double &p_sell, double &p_hold) const
+   {
+      if(MathAbs(m_temperature - 1.0) < 1e-9 || m_temperature <= 0.0)
+         return; // Raw probabilities (identical to v1.4.0 behaviour)
+
+      const double inv_t = 1.0 / m_temperature;
+      const double e_buy  = MathPow(MathMax(p_buy, 1e-12), inv_t);
+      const double e_sell = MathPow(MathMax(p_sell, 1e-12), inv_t);
+      const double e_hold = MathPow(MathMax(p_hold, 1e-12), inv_t);
+      const double e_sum  = e_buy + e_sell + e_hold;
+
+      if(!MathIsValidNumber(e_sum) || e_sum <= 1e-12)
+         return; // Keep raw probabilities when calibration degenerates
+
+      p_buy  = e_buy / e_sum;
+      p_sell = e_sell / e_sum;
+      p_hold = e_hold / e_sum;
+   }
+
+   void             UpdateConfidence()
+   {
+      const double top1   = MathMax(m_prob_buy, m_prob_sell);
+      const double p_top  = MathMax(top1, m_prob_hold);
+      const double second = MathMin(MathMax(m_prob_buy, m_prob_sell), m_prob_hold);
+      m_prob_confidence   = p_top;
+      m_prob_margin       = MathMax(0.0, p_top - second);
+   }
 
    bool             ValidateAndNormalizeProbs(const float &raw[], double &p_buy, double &p_sell, double &p_hold)
    {
@@ -3569,6 +3701,9 @@ public:
       m_prob_buy        = 0.0;
       m_prob_sell       = 0.0;
       m_prob_hold       = 0.0;
+      m_prob_confidence = 0.0;
+      m_prob_margin     = 0.0;
+      m_temperature     = 1.0;
       m_direction_label = "HOLD";
       m_last_error      = "";
    }
@@ -3581,7 +3716,8 @@ public:
    bool             Init(const string model_path = "Models/ob_maat_direction_v1.onnx",
                          const string expected_sha256 = "",
                          const string model_version = "1.0.0",
-                         const bool required = true)
+                         const bool required = true,
+                         const double temperature = 1.0)
    {
       ONNXModelSpec spec;
       spec.Reset();
@@ -3599,7 +3735,12 @@ public:
       m_prob_buy        = 0.0;
       m_prob_sell       = 0.0;
       m_prob_hold       = 0.0;
+      m_prob_confidence = 0.0;
+      m_prob_margin     = 0.0;
       m_direction_label = "HOLD";
+      m_temperature     = 1.0;
+      if(MathIsValidNumber(temperature) && temperature > 0.0)
+         m_temperature = MathMax(OB_AI_CALIBRATION_MIN_T, MathMin(OB_AI_CALIBRATION_MAX_T, temperature));
 
       bool ok = m_runner.Init(spec);
       m_last_error = m_runner.GetLastErrorText();
@@ -3634,9 +3775,12 @@ public:
       if(!ValidateAndNormalizeProbs(raw_out, pb, ps, ph))
          return false;
 
+      Calibrate(pb, ps, ph);
+
       m_prob_buy  = pb;
       m_prob_sell = ps;
       m_prob_hold = ph;
+      UpdateConfidence();
 
       if(m_prob_buy > m_prob_sell && m_prob_buy > m_prob_hold)
          m_direction_label = "BUY";
@@ -3656,7 +3800,16 @@ public:
    string             GetDirectionLabel() const  { return m_direction_label; }
    double             GetProbBuy() const         { return m_prob_buy; }
    double             GetProbSell() const        { return m_prob_sell; }
-   double             GetProbHold() const        { return m_prob_hold; }
+      double             GetProbHold() const         { return m_prob_hold; }
+   double             GetConfidence() const       { return m_prob_confidence; }
+   double             GetEdgeMargin() const       { return m_prob_margin; }
+   double             GetTemperature() const      { return m_temperature; }
+
+   // True only when the calibrated direction call is decisive enough to advise
+   bool               IsDecisive(const double min_margin = OB_AI_MIN_EDGE_MARGIN) const
+   {
+      return (m_runner.IsActive() && m_prob_margin >= min_margin);
+   }
    double             GetLastInferenceMs() const { return m_runner.GetLastInferenceMs(); }
    datetime           GetLastInferenceAt() const { return m_runner.GetLastInferenceAt(); }
    string             GetLastErrorText() const   { return (StringLen(m_last_error) > 0) ? m_last_error : m_runner.GetLastErrorText(); }
@@ -4013,7 +4166,8 @@ public:
       string dir_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_direction", _Symbol);
       string reg_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_regime", _Symbol);
       string rec_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_recovery", _Symbol);
-      bool dir_ok  = m_direction.Init(dir_path, "", "1.0.0", onnx_required);
+      bool dir_ok  = m_direction.Init(dir_path, "", "1.0.0", onnx_required,
+                                      CONNXModelRunner::ResolveCalibrationTemperature("direction_temperature", _Symbol));
       bool reg_ok  = m_regime.Init(reg_path, "", "1.0.0", false);
       bool rec_ok  = m_recovery.Init(rec_path, "", "1.0.0", false);
 
@@ -4046,7 +4200,8 @@ public:
       string dir_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_direction", _Symbol);
       string reg_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_regime", _Symbol);
       string rec_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_recovery", _Symbol);
-      bool dir_ok = m_direction.Init(dir_path, dir_sha256, "1.0.0", m_onnx_required);
+      bool dir_ok = m_direction.Init(dir_path, dir_sha256, "1.0.0", m_onnx_required,
+                                     CONNXModelRunner::ResolveCalibrationTemperature("direction_temperature", _Symbol));
       bool reg_ok = m_regime.Init(reg_path, reg_sha256, "1.0.0", false);
       bool rec_ok = m_recovery.Init(rec_path, "", "1.0.0", false);
 
@@ -4112,6 +4267,9 @@ public:
       m_status_info.prob_buy          = m_direction.GetProbBuy();
       m_status_info.prob_sell         = m_direction.GetProbSell();
       m_status_info.prob_hold         = m_direction.GetProbHold();
+      m_status_info.prob_confidence   = m_direction.GetConfidence();
+      m_status_info.prob_margin       = m_direction.GetEdgeMargin();
+      m_status_info.calibration_temp  = m_direction.GetTemperature();
       m_status_info.ai_regime         = m_regime.GetRegime();
       m_status_info.ai_recovery       = m_recovery.GetAction();
       m_status_info.inference_ms      = m_direction.GetLastInferenceMs() + m_regime.GetLastInferenceMs() + m_recovery.GetLastInferenceMs();
@@ -6349,21 +6507,24 @@ public:
       if(has_conflict)
          conf -= 12.0;
 
-      // Advisory AI adjustment (never overrides hard blocks or RiskGate)
-      if(ai.status == STATUS_ACTIVE)
+      // Advisory AI adjustment (never overrides hard blocks or RiskGate).
+      // Uses calibrated probabilities and only acts when the AI call is decisive
+      // (top-1 vs top-2 gap >= OB_AI_MIN_EDGE_MARGIN); ambiguous AI output is ignored.
+      const double ai_margin = MathMax(0.0, ai.prob_margin);
+      if(ai.status == STATUS_ACTIVE && ai_margin >= OB_AI_MIN_EDGE_MARGIN)
       {
          if(chosen.direction == DIR_BUY)
          {
-            if(ai.prob_buy > 0.55)
-               conf += MathMin(8.0, (ai.prob_buy - 0.55) * 20.0);
-            else if(ai.prob_sell > 0.65)
+            if(ai.prob_buy >= OB_AI_AGREE_PROB_MIN && ai.prob_buy > ai.prob_sell)
+               conf += MathMin(8.0, (ai.prob_buy - OB_AI_AGREE_PROB_MIN) * 20.0);
+            else if(ai.prob_sell >= OB_AI_OPPOSE_PROB_MIN && ai.prob_sell > ai.prob_buy)
                conf -= 10.0;
          }
          else if(chosen.direction == DIR_SELL)
          {
-            if(ai.prob_sell > 0.55)
-               conf += MathMin(8.0, (ai.prob_sell - 0.55) * 20.0);
-            else if(ai.prob_buy > 0.65)
+            if(ai.prob_sell >= OB_AI_AGREE_PROB_MIN && ai.prob_sell > ai.prob_buy)
+               conf += MathMin(8.0, (ai.prob_sell - OB_AI_AGREE_PROB_MIN) * 20.0);
+            else if(ai.prob_buy >= OB_AI_OPPOSE_PROB_MIN && ai.prob_buy > ai.prob_sell)
                conf -= 10.0;
          }
       }
@@ -10558,7 +10719,7 @@ private:
 
       // 4. AI / ONNX
       bool c4 = m_sec_collapsed[OB_SEC_AI];
-      int  h4 = c4 ? 22 : 66;
+      int  h4 = c4 ? 22 : 80;
       SetRectYAndVisible("SEC4_BG", cur_y, h4, true);
       SetObjYAndVisible("S4_HDR",   cur_y + 4, true);
       SetObjYAndVisible("BTN_SEC4", cur_y + 2, true);
@@ -10567,6 +10728,7 @@ private:
       SetObjYAndVisible("S4_L1", cur_y + 20, !c4);
       SetObjYAndVisible("S4_L2", cur_y + 34, !c4);
       SetObjYAndVisible("S4_L3", cur_y + 48, !c4);
+      SetObjYAndVisible("S4_L4", cur_y + 62, !c4);
       cur_y += h4 + 4;
 
       // 5. SIGNAL
@@ -10858,7 +11020,7 @@ public:
       cur_y += h3 + 4;
 
       // 4. AI (ONNX)
-      int h4 = 66;
+      int h4 = 80;
       CreateRect("SEC4_BG", m_x + 4, cur_y, w - 8, h4, OB_CLR_PANEL, OB_CLR_BORDER, true);
       CreateLabel("S4_HDR",  lx, cur_y + 4,  "AI / ONNX (ADVISORY ONLY)", OB_CLR_INFO, 8, OB_FONT_UI, true);
       m_btn_sec[OB_SEC_AI] = ObjName("BTN_SEC4");
@@ -10866,6 +11028,7 @@ public:
       CreateLabel("S4_L1",   lx, cur_y + 20, "Status: NOT AVAILABLE | Model: N/A", OB_CLR_SELL, 8, OB_FONT_UI, true);
       CreateLabel("S4_L2",   lx, cur_y + 34, "Dir: HOLD | B: --  S: --  H: -- | 0.0 ms", OB_CLR_TEXT_SEC, 8, OB_FONT_MONO, true);
       CreateLabel("S4_L3",   lx, cur_y + 48, "AI Regime: UNKNOWN | Rec: HOLD", OB_CLR_TEXT_SEC, 8, OB_FONT_UI, true);
+      CreateLabel("S4_L4",   lx, cur_y + 62, "Edge: 0.0% (AMBIGUOUS) | Calib T: 1.00", OB_CLR_TEXT_SEC, 8, OB_FONT_MONO, true);
       cur_y += h4 + 4;
 
       // 5. SIGNAL
@@ -11092,6 +11255,12 @@ public:
       SetText("S4_L3",
               "AI Regime: " + RegimeToString(snap.ai.ai_regime) + " | Rec: " + AIRecoveryToString(snap.ai.ai_recovery),
               OB_CLR_TEXT_SEC);
+      SetText("S4_L4",
+              StringFormat("Edge: %.1f%% (%s) | Calib T: %.2f",
+                           snap.ai.prob_margin * 100.0,
+                           (snap.ai.prob_margin >= OB_AI_MIN_EDGE_MARGIN ? "DECISIVE" : "AMBIGUOUS"),
+                           snap.ai.calibration_temp),
+              (snap.ai.prob_margin >= OB_AI_MIN_EDGE_MARGIN) ? OB_CLR_TEXT : OB_CLR_TEXT_SEC);
 
       // 5. Signal
       SetText("S5_L1",

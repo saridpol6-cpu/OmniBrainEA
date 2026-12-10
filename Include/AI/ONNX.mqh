@@ -365,6 +365,83 @@ public:
       return (StringLen(out) > 0) ? out : "UNKNOWN";
    }
 
+   // Minimal JSON number reader for Models/calibration*.json (no external parser needed)
+   static bool        ReadJsonNumber(const string rel_path, const string key, double &out_value)
+   {
+      out_value = 0.0;
+      int common_flag = 0;
+      if(FileIsExist(rel_path, 0))
+         common_flag = 0;
+      else if(FileIsExist(rel_path, FILE_COMMON))
+         common_flag = FILE_COMMON;
+      else
+         return false;
+
+      int fh = FileOpen(rel_path, FILE_READ | FILE_TXT | FILE_ANSI | common_flag);
+      if(fh == INVALID_HANDLE)
+         return false;
+
+      string txt = "";
+      while(!FileIsEnding(fh) && StringLen(txt) < 65536)
+         txt += FileReadString(fh) + "\n";
+      FileClose(fh);
+
+      const string needle = "\"" + key + "\"";
+      const int pos = StringFind(txt, needle);
+      if(pos < 0)
+         return false;
+
+      const int colon = StringFind(txt, ":", pos + StringLen(needle));
+      if(colon < 0)
+         return false;
+
+      int start = colon + 1;
+      const int len = StringLen(txt);
+      while(start < len)
+      {
+         const ushort ch = StringGetCharacter(txt, start);
+         if(ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n')
+            start++;
+         else
+            break;
+      }
+
+      int end = start;
+      while(end < len)
+      {
+         const ushort ch = StringGetCharacter(txt, end);
+         if((ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == '+' || ch == 'e' || ch == 'E')
+            end++;
+         else
+            break;
+      }
+
+      if(end <= start)
+         return false;
+
+      const double value = StringToDouble(StringSubstr(txt, start, end - start));
+      if(!MathIsValidNumber(value))
+         return false;
+
+      out_value = value;
+      return true;
+   }
+
+   // Resolve calibration temperature: per-symbol file first, then shared file
+   static double      ResolveCalibrationTemperature(const string key, const string symbol)
+   {
+      double value = 0.0;
+      const string sym_token = SanitizeSymbolToken(symbol);
+      if(StringLen(sym_token) > 0 && sym_token != "UNKNOWN")
+      {
+         if(ReadJsonNumber("Models/calibration_" + sym_token + ".json", key, value))
+            return MathMax(OB_AI_CALIBRATION_MIN_T, MathMin(OB_AI_CALIBRATION_MAX_T, value));
+      }
+      if(ReadJsonNumber("Models/calibration.json", key, value))
+         return MathMax(OB_AI_CALIBRATION_MIN_T, MathMin(OB_AI_CALIBRATION_MAX_T, value));
+      return 1.0; // No calibration available: raw probabilities
+   }
+
    static bool        ModelFileExists(const string rel_path)
    {
       if(StringLen(rel_path) == 0)

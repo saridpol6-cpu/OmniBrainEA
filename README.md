@@ -55,10 +55,15 @@ OmniBrain_MAAT/
 1. เปิด MT5 → เมนู **File → Open Data Folder**
 2. คัดลอก `OmniBrain_MAAT.mq5` (และ/หรือ `OmniBrain_MAAT.ex5`) ไปวางที่:
    `MQL5\Experts\OmniBrain_MAAT\`
-3. คัดลอกไฟล์ใน `Models/` (`ob_maat_direction_v1.onnx`, `ob_maat_regime_v1.onnx`, `manifest.json`) ไปวางที่:
+3. คัดลอกไฟล์ใน `Models/` (`ob_maat_direction_v1.onnx`, `ob_maat_regime_v1.onnx`, `manifest.json`, `calibration.json`) ไปวางที่:
    `MQL5\Files\Models\` *(และแนะนำให้วางสำเนาไว้ที่ `Terminal\Common\Files\Models\` ด้วย)*
 4. ใน MT5 กดคลิกขวาที่ **Expert Advisors** ใน Navigator → **Refresh**
 5. หากต้องการคอมไพล์ใหม่: กด **F4** เปิด MetaEditor → เปิด `OmniBrain_MAAT.mq5` → กด **F7 (Compile)**
+
+### ฟีเจอร์เด่นด้าน AI Quality (v1.5.0)
+- **Probability Calibration:** `train_onnx.py` หา temperature ที่ลด LogLoss บน validation set แล้วเขียน `Models/calibration_<SYMBOL>.json`; EA ปรับ probability ให้ตรงกับความมั่นใจจริงก่อนใช้งาน
+- **Decisive-AI Gate:** AI มีผลต่อ confidence เฉพาะเมื่อ top-1 probability ห่างจาก top-2 อย่างน้อย 10% (`OB_AI_MIN_EDGE_MARGIN`) — ลดสัญญาณหลอกจากโมเดลที่ไม่มั่นใจ
+- **Validation Report:** รายงาน Test Brier, Top-label ECE และ Majority-class baseline ใน console/`train_status.json`
 
 ### ฟีเจอร์เด่นด้านการใช้งานและประสิทธิภาพ
 - **Asset Picker & Research-Backed Multi-Strategy Weights:** เลือกโปรไฟล์สินทรัพย์อัตโนมัติหรือระบุเอง (`InpTargetAsset`: `BTC`, `XAU`, `XAG`, `US30`, `USOIL`) พร้อมปรับน้ำหนักกลยุทธ์ (`Trend`, `MeanReversion`, `Breakout`, `Structure`), `min_expected_r` และระยะ TP ขั้นต่ำ `>= 3.0 * spread`
@@ -115,6 +120,7 @@ python Training\train_onnx.py --symbol XAUUSDm --point 0.001 --bars 20000
 
 | เวอร์ชัน / วันที่ | สรุปการเปลี่ยนแปลง |
 | :--- | :--- |
+| **v1.5.0** (2026-12-10) | ปรับคุณภาพ AI/ONNX: Temperature Calibration (`Models/calibration_<SYMBOL>.json`), Decisive-AI Gate (Confidence/Edge Margin), Brier/ECE/Baseline Validation Report และ Balanced Class Weight |
 | **v1.0.0** (2026-12-09) | พัฒนาสถาปัตยกรรม OB-MAAT ครบทุกโมดูล (`Core`, `AI`, `Strategy`, `Risk`, `Execution`, `Recovery`, `Interface`, `Diagnostics`), คอมไพล์ผ่าน `0 errors, 0 warnings`, สร้างชุดทดสอบ MQL5 4 สคริปต์ และ `Tests/QA_Report.md` |
 | **v1.0.1** (2026-12-09) | ปรับสเกล `ASSET_METALS` สำหรับทองคำ 3 ทศนิยม (`metal_scale = 6.0`, `max_atr_points = 48000.0`) แก้ปัญหา `SAFE MODE [ABNORMAL_VOL]` บน `XAUUSDm` |
 | **v1.0.2** (2026-12-09) | ปรับค่าเริ่มต้น `InpEntryTF` เป็น `PERIOD_M5` และเพิ่มสคริปต์เทรน ONNX จริง (`Training/train_onnx.py`) พร้อมเทรน `ob_maat_direction_v1.onnx` และ `ob_maat_regime_v1.onnx` จากข้อมูล `XAUUSDm` 20,000 แท่ง |

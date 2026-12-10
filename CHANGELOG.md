@@ -1,5 +1,21 @@
 # Changelog — OmniBrain AI Multi-Asset Adaptive Trader (OB-MAAT)
 
+## [1.5.0] - 2026-12-10
+### Added
+- **Probability Calibration (Temperature Scaling)** (`Training/train_onnx.py`, `Include/AI/Direction.mqh`, `Include/AI/ONNX.mqh`, `Models/calibration.json`):
+  - `fit_temperature()` หา temperature ที่ลด LogLoss บน validation split (grid 0.20–4.00) แล้วบันทึกเป็น `Models/calibration_<SYMBOL>.json` (คีย์ `direction_temperature` / `regime_temperature`) พร้อมสำเนาไป `Common\Files\Models\`
+  - EA อ่านไฟล์นี้ตอน `Init()` / `ReloadModels()` ผ่าน `CONNXModelRunner::ResolveCalibrationTemperature()` (หาไฟล์เฉพาะสัญลักษณ์ก่อน แล้ว fallback `Models/calibration.json`) และปรับความนุ่ม/คมของ probability ด้วย `CAIDirectionAdapter::Calibrate()` — ถ้าไม่มีไฟล์จะใช้ค่า `1.0` (พฤติกรรมเดิม)
+- **Decisive-AI Gate (Confidence / Edge Margin)** (`Include/Core/Contracts.mqh`, `Include/AI/Direction.mqh`, `Include/AI/Recovery.mqh`, `Include/Strategy/Signal.mqh`):
+  - เพิ่ม `AIStatusInfo.prob_confidence`, `prob_margin`, `calibration_temp` และ getter `GetConfidence()` / `GetEdgeMargin()` / `IsDecisive()`
+  - `CSignalCoordinator` ปรับ confidence จาก AI เฉพาะเมื่อ top-1 ห่าง top-2 อย่างน้อย `OB_AI_MIN_EDGE_MARGIN` (0.10) และใช้เกณฑ์ calibrated `OB_AI_AGREE_PROB_MIN` (0.40) / `OB_AI_OPPOSE_PROB_MIN` (0.55) — AI ที่ไม่ชัดเจนจะไม่มีผลต่อ confidence (Advisory invariant เดิมยังอยู่)
+- **Model Validation Report** (`Training/train_onnx.py`, `Training/train_watcher.py`):
+  - เพิ่ม Test Brier score, Top-label ECE, Majority-class baseline accuracy และเทียบ accuracy กับ baseline (เตือนเมื่อแย่กว่า baseline)
+  - เพิ่ม `class_weight` แบบ balance ผ่าน `sample_weight` (ลด bias ของคลาส HOLD), ปิด `early_stopping` ภายใน training set (ไม่ใช้ข้อมูลอนาคตช่วยตัดสิน) และเพิ่ม `max_iter=300` / `n_iter_no_change=15`
+  - `train_status.json` บันทึก `dir_temperature`, `reg_temperature`, `dir_brier`, `dir_ece`, `dir_baseline_acc`, `calibration_file`
+- **Dashboard AI Section** (`Include/Interface/Dashboard.mqh`): เพิ่มบรรทัด `S4_L4` แสดง `Edge: x.x% (DECISIVE/AMBIGUOUS) | Calib T: x.xx`
+- **Tester Sandbox** (`OmniBrain_MAAT.mq5`): เพิ่ม `#property tester_file "Models\\calibration.json"`
+
+
 ## [1.4.0] - 2026-12-10
 ### Added
 - **Asset Picker & Research-Backed Multi-Strategy Weights** (`Include/Core/Contracts.mqh`, `Include/Core/AssetProfile.mqh`, `Include/Strategy/{Signal,Trend,MeanReversion,Breakout,Structure}.mqh`, `OmniBrain_MAAT.mq5`):

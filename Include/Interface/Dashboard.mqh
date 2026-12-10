@@ -272,7 +272,7 @@ private:
 
       // 4. AI / ONNX
       bool c4 = m_sec_collapsed[OB_SEC_AI];
-      int  h4 = c4 ? 22 : 66;
+      int  h4 = c4 ? 22 : 80;
       SetRectYAndVisible("SEC4_BG", cur_y, h4, true);
       SetObjYAndVisible("S4_HDR",   cur_y + 4, true);
       SetObjYAndVisible("BTN_SEC4", cur_y + 2, true);
@@ -281,6 +281,7 @@ private:
       SetObjYAndVisible("S4_L1", cur_y + 20, !c4);
       SetObjYAndVisible("S4_L2", cur_y + 34, !c4);
       SetObjYAndVisible("S4_L3", cur_y + 48, !c4);
+      SetObjYAndVisible("S4_L4", cur_y + 62, !c4);
       cur_y += h4 + 4;
 
       // 5. SIGNAL
@@ -572,7 +573,7 @@ public:
       cur_y += h3 + 4;
 
       // 4. AI (ONNX)
-      int h4 = 66;
+      int h4 = 80;
       CreateRect("SEC4_BG", m_x + 4, cur_y, w - 8, h4, OB_CLR_PANEL, OB_CLR_BORDER, true);
       CreateLabel("S4_HDR",  lx, cur_y + 4,  "AI / ONNX (ADVISORY ONLY)", OB_CLR_INFO, 8, OB_FONT_UI, true);
       m_btn_sec[OB_SEC_AI] = ObjName("BTN_SEC4");
@@ -580,6 +581,7 @@ public:
       CreateLabel("S4_L1",   lx, cur_y + 20, "Status: NOT AVAILABLE | Model: N/A", OB_CLR_SELL, 8, OB_FONT_UI, true);
       CreateLabel("S4_L2",   lx, cur_y + 34, "Dir: HOLD | B: --  S: --  H: -- | 0.0 ms", OB_CLR_TEXT_SEC, 8, OB_FONT_MONO, true);
       CreateLabel("S4_L3",   lx, cur_y + 48, "AI Regime: UNKNOWN | Rec: HOLD", OB_CLR_TEXT_SEC, 8, OB_FONT_UI, true);
+      CreateLabel("S4_L4",   lx, cur_y + 62, "Edge: 0.0% (AMBIGUOUS) | Calib T: 1.00", OB_CLR_TEXT_SEC, 8, OB_FONT_MONO, true);
       cur_y += h4 + 4;
 
       // 5. SIGNAL
@@ -806,6 +808,12 @@ public:
       SetText("S4_L3",
               "AI Regime: " + RegimeToString(snap.ai.ai_regime) + " | Rec: " + AIRecoveryToString(snap.ai.ai_recovery),
               OB_CLR_TEXT_SEC);
+      SetText("S4_L4",
+              StringFormat("Edge: %.1f%% (%s) | Calib T: %.2f",
+                           snap.ai.prob_margin * 100.0,
+                           (snap.ai.prob_margin >= OB_AI_MIN_EDGE_MARGIN ? "DECISIVE" : "AMBIGUOUS"),
+                           snap.ai.calibration_temp),
+              (snap.ai.prob_margin >= OB_AI_MIN_EDGE_MARGIN) ? OB_CLR_TEXT : OB_CLR_TEXT_SEC);
 
       // 5. Signal
       SetText("S5_L1",

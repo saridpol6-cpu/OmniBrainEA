@@ -1,0 +1,349 @@
+//+------------------------------------------------------------------+
+//|                                                         ONNX.mqh |
+//|                         OB-MAAT (OmniBrain Multi-Asset Trader)   |
+//|      Local MT5 ONNX Runtime Loader, Validator & Inference        |
+//+------------------------------------------------------------------+
+#ifndef __OB_MAAT_AI_ONNX_MQH__
+#define __OB_MAAT_AI_ONNX_MQH__
+
+#include "../Core/Contracts.mqh"
+
+//+------------------------------------------------------------------+
+//| ONNX Model Specification & Validation Contract                   |
+//+------------------------------------------------------------------+
+struct ONNXModelSpec
+{
+   string model_key;
+   string file_path;
+   string version;
+   string expected_sha256;
+   string input_name;
+   string output_name;
+   int    input_dim;
+   int    output_dim;
+   bool   required;
+
+   void Reset()
+   {
+      model_key       = "";
+      file_path       = "";
+      version         = "1.0.0";
+      expected_sha256 = "";
+      input_name      = "features";
+      output_name     = "probabilities";
+      input_dim       = 24;
+      output_dim      = 3;
+      required        = false;
+   }
+};
+
+//+------------------------------------------------------------------+
+//| Local MT5 ONNX Model Runner (No WebRequest / No External API)    |
+//+------------------------------------------------------------------+
+class CONNXModelRunner
+{
+private:
+   ONNXModelSpec      m_spec;
+   long               m_handle;
+   ENUM_SYSTEM_STATUS m_status;
+   string             m_last_error;
+   double             m_last_inference_ms;
+   datetime           m_last_inference_at;
+   string             m_computed_sha256;
+
+   bool               ResolveFileLocation(const string rel_path, int &common_flag) const
+   {
+      if(FileIsExist(rel_path, 0))
+      {
+         common_flag = 0;
+         return true;
+      }
+      if(FileIsExist(rel_path, FILE_COMMON))
+      {
+         common_flag = FILE_COMMON;
+         return true;
+      }
+      return false;
+   }
+
+   bool               ComputeFileSHA256(const string rel_path, const int common_flag, string &out_hex)
+   {
+      out_hex = "";
+      int fh = FileOpen(rel_path, FILE_READ | FILE_BIN | common_flag);
+      if(fh == INVALID_HANDLE)
+      {
+         m_last_error = StringFormat("Cannot open ONNX file for checksum: %s (err=%d)", rel_path, GetLastError());
+         return false;
+      }
+
+      ulong fsize = FileSize(fh);
+      if(fsize == 0 || fsize > 100 * 1024 * 1024) // 100 MB safety cap for 1 GB VPS
+      {
+         FileClose(fh);
+         m_last_error = StringFormat("Invalid ONNX file size (%I64u bytes): %s", fsize, rel_path);
+         return false;
+      }
+
+      uchar data[];
+      ArrayResize(data, (int)fsize);
+      uint read_bytes = FileReadArray(fh, data, 0, (int)fsize);
+      FileClose(fh);
+
+      if(read_bytes != (uint)fsize)
+      {
+         m_last_error = StringFormat("Failed to read ONNX file bytes (%u/%I64u): %s", read_bytes, fsize, rel_path);
+         return false;
+      }
+
+      uchar empty_key[];
+      uchar hash[];
+      int hash_len = CryptEncode(CRYPT_HASH_SHA256, data, empty_key, hash);
+      if(hash_len <= 0)
+      {
+         m_last_error = StringFormat("SHA-256 computation failed (err=%d)", GetLastError());
+         return false;
+      }
+
+      for(int i = 0; i < hash_len; i++)
+         out_hex += StringFormat("%02x", hash[i]);
+
+      return true;
+   }
+
+   bool               ValidateModelIO()
+   {
+      if(m_handle == INVALID_HANDLE)
+         return false;
+
+      long in_count  = OnnxGetInputCount(m_handle);
+      long out_count = OnnxGetOutputCount(m_handle);
+      if(in_count < 1 || out_count < 1)
+      {
+         m_last_error = StringFormat("Invalid ONNX tensor counts (in=%I64d, out=%I64d)", in_count, out_count);
+         return false;
+      }
+
+      string actual_in_name = OnnxGetInputName(m_handle, 0);
+      if(StringLen(m_spec.input_name) > 0 && actual_in_name != m_spec.input_name)
+      {
+         m_last_error = StringFormat("Input tensor name mismatch: expected '%s', got '%s'", m_spec.input_name, actual_in_name);
+         return false;
+      }
+
+      string actual_out_name = OnnxGetOutputName(m_handle, 0);
+      if(StringLen(m_spec.output_name) > 0 && actual_out_name != m_spec.output_name)
+      {
+         m_last_error = StringFormat("Output tensor name mismatch: expected '%s', got '%s'", m_spec.output_name, actual_out_name);
+         return false;
+      }
+
+      OnnxTypeInfo in_info;
+      if(!OnnxGetInputTypeInfo(m_handle, 0, in_info))
+      {
+         m_last_error = "Failed to inspect ONNX input type info";
+         return false;
+      }
+      if(in_info.type != ONNX_TYPE_TENSOR || in_info.tensor.data_type != ONNX_DATA_TYPE_FLOAT)
+      {
+         m_last_error = "ONNX input tensor must be float32 tensor";
+         return false;
+      }
+
+      OnnxTypeInfo out_info;
+      if(!OnnxGetOutputTypeInfo(m_handle, 0, out_info))
+      {
+         m_last_error = "Failed to inspect ONNX output type info";
+         return false;
+      }
+      if(out_info.type != ONNX_TYPE_TENSOR || out_info.tensor.data_type != ONNX_DATA_TYPE_FLOAT)
+      {
+         m_last_error = "ONNX output tensor must be float32 tensor";
+         return false;
+      }
+
+      // Validate dimension compatibility (allow dynamic batch -1 or 1)
+      int in_dims = ArraySize(in_info.tensor.dimensions);
+      if(in_dims != 2 || (in_info.tensor.dimensions[1] > 0 && in_info.tensor.dimensions[1] != m_spec.input_dim))
+      {
+         m_last_error = StringFormat("ONNX input shape mismatch (expected [1,%d])", m_spec.input_dim);
+         return false;
+      }
+
+      int out_dims = ArraySize(out_info.tensor.dimensions);
+      if(out_dims != 2 || (out_info.tensor.dimensions[1] > 0 && out_info.tensor.dimensions[1] != m_spec.output_dim))
+      {
+         m_last_error = StringFormat("ONNX output shape mismatch (expected [1,%d])", m_spec.output_dim);
+         return false;
+      }
+
+      ulong in_shape[2];
+      in_shape[0] = 1;
+      in_shape[1] = (ulong)m_spec.input_dim;
+      if(!OnnxSetInputShape(m_handle, 0, in_shape))
+      {
+         m_last_error = StringFormat("OnnxSetInputShape failed (err=%d)", GetLastError());
+         return false;
+      }
+
+      ulong out_shape[2];
+      out_shape[0] = 1;
+      out_shape[1] = (ulong)m_spec.output_dim;
+      if(!OnnxSetOutputShape(m_handle, 0, out_shape))
+      {
+         m_last_error = StringFormat("OnnxSetOutputShape failed (err=%d)", GetLastError());
+         return false;
+      }
+
+      return true;
+   }
+
+public:
+                      CONNXModelRunner()
+   {
+      m_spec.Reset();
+      m_handle            = INVALID_HANDLE;
+      m_status            = STATUS_NOT_AVAILABLE;
+      m_last_error        = "Not initialized";
+      m_last_inference_ms = 0.0;
+      m_last_inference_at = 0;
+      m_computed_sha256   = "";
+   }
+
+                     ~CONNXModelRunner()
+   {
+      Release();
+   }
+
+   bool               Init(const ONNXModelSpec &spec)
+   {
+      Release();
+      m_spec = spec;
+
+      if(StringLen(m_spec.file_path) == 0)
+      {
+         m_status     = STATUS_NOT_AVAILABLE;
+         m_last_error = "Empty ONNX model path";
+         return false;
+      }
+
+      int common_flag = 0;
+      if(!ResolveFileLocation(m_spec.file_path, common_flag))
+      {
+         m_status     = STATUS_NOT_AVAILABLE;
+         m_last_error = StringFormat("ONNX model absent: %s", m_spec.file_path);
+         return false;
+      }
+
+      if(!ComputeFileSHA256(m_spec.file_path, common_flag, m_computed_sha256))
+      {
+         m_status = STATUS_ERROR;
+         return false;
+      }
+
+      if(StringLen(m_spec.expected_sha256) > 0)
+      {
+         string expected_lower = m_spec.expected_sha256;
+         StringToLower(expected_lower);
+         if(m_computed_sha256 != expected_lower)
+         {
+            m_status     = STATUS_ERROR;
+            m_last_error = StringFormat("ONNX SHA-256 mismatch for %s", m_spec.file_path);
+            return false;
+         }
+      }
+
+      uint create_flags = (common_flag == FILE_COMMON) ? ONNX_COMMON_FOLDER : ONNX_DEFAULT;
+      m_handle = OnnxCreate(m_spec.file_path, create_flags);
+      if(m_handle == INVALID_HANDLE)
+      {
+         m_status     = STATUS_ERROR;
+         m_last_error = StringFormat("OnnxCreate failed for %s (err=%d)", m_spec.file_path, GetLastError());
+         return false;
+      }
+
+      if(!ValidateModelIO())
+      {
+         Release();
+         m_status = STATUS_ERROR;
+         return false;
+      }
+
+      m_status     = STATUS_ACTIVE;
+      m_last_error = "";
+      return true;
+   }
+
+   void               Release()
+   {
+      if(m_handle != INVALID_HANDLE)
+      {
+         OnnxRelease(m_handle);
+         m_handle = INVALID_HANDLE;
+      }
+      if(m_status == STATUS_ACTIVE)
+         m_status = STATUS_INACTIVE;
+   }
+
+   bool               Run(const float &input_vec[], float &output_vec[])
+   {
+      if(m_status != STATUS_ACTIVE || m_handle == INVALID_HANDLE)
+      {
+         if(StringLen(m_last_error) == 0)
+            m_last_error = "ONNX model not active";
+         return false;
+      }
+
+      if(ArraySize(input_vec) != m_spec.input_dim)
+      {
+         m_last_error = StringFormat("Input vector size mismatch (%d != %d)", ArraySize(input_vec), m_spec.input_dim);
+         return false;
+      }
+
+      for(int i = 0; i < m_spec.input_dim; i++)
+      {
+         if(!MathIsValidNumber(input_vec[i]))
+         {
+            m_last_error = StringFormat("Input feature[%d] is NaN/Inf", i);
+            return false;
+         }
+      }
+
+      ArrayResize(output_vec, m_spec.output_dim);
+      ArrayInitialize(output_vec, 0.0f);
+
+      ulong t0 = GetMicrosecondCount();
+      bool ok = OnnxRun(m_handle, ONNX_NO_CONVERSION, input_vec, output_vec);
+      ulong dt = GetMicrosecondCount() - t0;
+
+      m_last_inference_ms = (double)dt / 1000.0;
+      m_last_inference_at = TimeCurrent();
+
+      if(!ok)
+      {
+         m_last_error = StringFormat("OnnxRun failed (err=%d)", GetLastError());
+         return false;
+      }
+
+      for(int i = 0; i < m_spec.output_dim; i++)
+      {
+         if(!MathIsValidNumber(output_vec[i]))
+         {
+            m_last_error = StringFormat("ONNX output[%d] is NaN/Inf", i);
+            return false;
+         }
+      }
+
+      m_last_error = "";
+      return true;
+   }
+
+   ENUM_SYSTEM_STATUS GetStatus() const          { return m_status; }
+   string             GetModelVersion() const    { return m_spec.version; }
+   string             GetComputedSHA256() const  { return m_computed_sha256; }
+   double             GetLastInferenceMs() const { return m_last_inference_ms; }
+   datetime           GetLastInferenceAt() const { return m_last_inference_at; }
+   string             GetLastErrorText() const   { return m_last_error; }
+   bool               IsActive() const           { return (m_status == STATUS_ACTIVE && m_handle != INVALID_HANDLE); }
+};
+
+#endif // __OB_MAAT_AI_ONNX_MQH__

@@ -1,0 +1,263 @@
+{
+  "manifest_version": "1.0.0",
+  "system": "OB-MAAT",
+  "feature_schema_version": "1.0.0",
+  "models_present": true,
+  "note": "No .onnx binary files are fabricated or bundled. Supply real trained ONNX models matching this schema and update sha256 checksums before enabling AI inference.",
+  "feature_schemas": {
+    "market_24": {
+      "dimension": 24,
+      "dtype": "float32",
+      "normalization": "zscore_clipped",
+      "clip_min": -5.0,
+      "clip_max": 5.0,
+      "features": [
+        {
+          "index": 0,
+          "name": "ret_1",
+          "desc": "1-bar log return / ATR ratio"
+        },
+        {
+          "index": 1,
+          "name": "ret_3",
+          "desc": "3-bar return / ATR ratio"
+        },
+        {
+          "index": 2,
+          "name": "ret_10",
+          "desc": "10-bar return / ATR ratio"
+        },
+        {
+          "index": 3,
+          "name": "close_ema20_atr",
+          "desc": "(Close - EMA20) / ATR"
+        },
+        {
+          "index": 4,
+          "name": "close_ema50_atr",
+          "desc": "(Close - EMA50) / ATR"
+        },
+        {
+          "index": 5,
+          "name": "close_ema200_atr",
+          "desc": "(Close - EMA200) / ATR"
+        },
+        {
+          "index": 6,
+          "name": "ema20_ema50_atr",
+          "desc": "(EMA20 - EMA50) / ATR"
+        },
+        {
+          "index": 7,
+          "name": "ema20_slope_atr",
+          "desc": "(EMA20[1] - EMA20[4]) / (3 * ATR)"
+        },
+        {
+          "index": 8,
+          "name": "rsi_14_norm",
+          "desc": "(RSI14 - 50) / 25"
+        },
+        {
+          "index": 9,
+          "name": "adx_14_norm",
+          "desc": "(ADX14 - 25) / 15"
+        },
+        {
+          "index": 10,
+          "name": "di_diff_norm",
+          "desc": "(DI+ - DI-) / 50"
+        },
+        {
+          "index": 11,
+          "name": "atr_rel_ratio",
+          "desc": "(ATR14 / Close) normalized"
+        },
+        {
+          "index": 12,
+          "name": "atr_expansion",
+          "desc": "ATR14 / mean(ATR14, 20) - 1"
+        },
+        {
+          "index": 13,
+          "name": "bb_width_norm",
+          "desc": "(BB_Upper - BB_Lower) / Close * 100"
+        },
+        {
+          "index": 14,
+          "name": "bb_pos",
+          "desc": "(Close - BB_Mid) / (0.5 * (BB_Upper - BB_Lower))"
+        },
+        {
+          "index": 15,
+          "name": "range_compression",
+          "desc": "Current bar range / ATR14 - 1"
+        },
+        {
+          "index": 16,
+          "name": "body_ratio",
+          "desc": "(Close - Open) / max(High - Low, Point)"
+        },
+        {
+          "index": 17,
+          "name": "upper_wick_ratio",
+          "desc": "(High - max(Open, Close)) / max(High - Low, Point)"
+        },
+        {
+          "index": 18,
+          "name": "lower_wick_ratio",
+          "desc": "(min(Open, Close) - Low) / max(High - Low, Point)"
+        },
+        {
+          "index": 19,
+          "name": "spread_atr_ratio",
+          "desc": "Spread / ATR14"
+        },
+        {
+          "index": 20,
+          "name": "tick_vol_ratio",
+          "desc": "TickVolume[1] / mean(TickVolume, 20) - 1"
+        },
+        {
+          "index": 21,
+          "name": "h1_trend_bias",
+          "desc": "sign/scaled (H1 EMA20 - H1 EMA50) / H1 ATR"
+        },
+        {
+          "index": 22,
+          "name": "hour_sin",
+          "desc": "sin(2 * pi * hour / 24)"
+        },
+        {
+          "index": 23,
+          "name": "hour_cos",
+          "desc": "cos(2 * pi * hour / 24)"
+        }
+      ]
+    },
+    "recovery_32": {
+      "dimension": 32,
+      "dtype": "float32",
+      "normalization": "zscore_clipped",
+      "clip_min": -5.0,
+      "clip_max": 5.0,
+      "extends": "market_24",
+      "context_features": [
+        {
+          "index": 24,
+          "name": "has_position",
+          "desc": "1.0 if total_count > 0 else 0.0"
+        },
+        {
+          "index": 25,
+          "name": "net_direction",
+          "desc": "+1.0 net long, -1.0 net short, 0.0 flat"
+        },
+        {
+          "index": 26,
+          "name": "total_volume_norm",
+          "desc": "min(total_volume / 1.0, 5.0)"
+        },
+        {
+          "index": 27,
+          "name": "grid_levels_norm",
+          "desc": "grid_levels / 5.0"
+        },
+        {
+          "index": 28,
+          "name": "hedge_active",
+          "desc": "1.0 if hedge_active else 0.0"
+        },
+        {
+          "index": 29,
+          "name": "basket_pnl_pct",
+          "desc": "net_floating_pnl / max(equity, 1.0) * 100.0"
+        },
+        {
+          "index": 30,
+          "name": "basket_dd_pct",
+          "desc": "basket_dd_pct / 10.0"
+        },
+        {
+          "index": 31,
+          "name": "margin_level_norm",
+          "desc": "min(margin_level / 1000.0, 5.0)"
+        }
+      ]
+    }
+  },
+  "models": {
+    "direction": {
+      "file": "Models/ob_maat_direction_v1.onnx",
+      "version": "1.0.0",
+      "sha256": "3a00cbed5fd17c76bb9161a444c67c49352e0446eea2867197063ea68fa4f768",
+      "required": true,
+      "input_name": "features",
+      "input_shape": [
+        1,
+        24
+      ],
+      "input_dtype": "ONNX_TYPE_FLOAT",
+      "output_name": "probabilities",
+      "output_shape": [
+        1,
+        3
+      ],
+      "output_dtype": "ONNX_TYPE_FLOAT",
+      "labels": [
+        "BUY",
+        "SELL",
+        "HOLD"
+      ]
+    },
+    "regime": {
+      "file": "Models/ob_maat_regime_v1.onnx",
+      "version": "1.0.0",
+      "sha256": "2058982be332a16b64d8502f4864640dfd0839ef0285b883a25c4b00de6541e8",
+      "required": false,
+      "input_name": "features",
+      "input_shape": [
+        1,
+        24
+      ],
+      "input_dtype": "ONNX_TYPE_FLOAT",
+      "output_name": "regime_probs",
+      "output_shape": [
+        1,
+        5
+      ],
+      "output_dtype": "ONNX_TYPE_FLOAT",
+      "labels": [
+        "SIDEWAY",
+        "BULL_TREND",
+        "BEAR_TREND",
+        "HIGH_VOLATILITY",
+        "ABNORMAL"
+      ]
+    },
+    "recovery": {
+      "file": "Models/ob_maat_recovery_v1.onnx",
+      "version": "1.0.0",
+      "sha256": "",
+      "required": false,
+      "input_name": "features",
+      "input_shape": [
+        1,
+        32
+      ],
+      "input_dtype": "ONNX_TYPE_FLOAT",
+      "output_name": "recovery_probs",
+      "output_shape": [
+        1,
+        5
+      ],
+      "output_dtype": "ONNX_TYPE_FLOAT",
+      "labels": [
+        "HOLD",
+        "REDUCE",
+        "GRID",
+        "HEDGE",
+        "EXIT"
+      ]
+    }
+  }
+}

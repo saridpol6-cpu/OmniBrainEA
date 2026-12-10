@@ -1,0 +1,236 @@
+"""
+OB-MAAT Real ONNX Training Pipeline (Chronological, Leakage-Free)
+Matches Models/manifest.json schema v1.0.0 & Include/AI/Features.mqh exactly.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import numpy as np
+import pandas as pd
+from sklearn.neural_network import MLPClassifier
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.metrics import accuracy_score, classification_report, log_loss
+from skl2onnx import convert_sklearn
+from skl2onnx.common.data_types import FloatTensorType
+import onnxruntime as ort
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def load_mt5_bars(symbol: str, bars_m5: int = 20000):
+    import MetaTrader5 as mt5
+    if not mt5.initialize():
+        raise RuntimeError(f"MT5 initialize failed: {mt5.last_error()}")
+    try:
+        r_m5 = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M5, 1, bars_m5)
+        r_h1 = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_H1, 1, max(2000, bars_m5 // 10))
+        if r_m5 is None or r_h1 is None or len(r_m5) < 500:
+            raise RuntimeError(f"Insufficient MT5 history for {symbol}")
+        df_m5 = pd.DataFrame(r_m5)
+        df_h1 = pd.DataFrame(r_h1)
+        df_m5["time"] = pd.to_datetime(df_m5["time"], unit="s")
+        df_h1["time"] = pd.to_datetime(df_h1["time"], unit="s")
+        return df_m5, df_h1
+    finally:
+        mt5.shutdown()
+
+
+def compute_atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
+    high_low = df["high"] - df["low"]
+    high_close = (df["high"] - df["close"].shift(1)).abs()
+    low_close = (df["low"] - df["close"].shift(1)).abs()
+    tr = pd.concat([high_low, high_close, low_close], axis=1).max(axis=1)
+    return tr.ewm(alpha=1.0 / period, adjust=False).mean()
+
+
+def compute_rsi(close: pd.Series, period: int = 14) -> pd.Series:
+    delta = close.diff()
+    gain = delta.clip(lower=0.0).ewm(alpha=1.0 / period, adjust=False).mean()
+    loss = (-delta.clip(upper=0.0)).ewm(alpha=1.0 / period, adjust=False).mean()
+    rs = gain / loss.replace(0.0, np.nan)
+    return 100.0 - (100.0 / (1.0 + rs))
+
+
+def compute_adx(df: pd.DataFrame, period: int = 14):
+    up = df["high"].diff()
+    down = -df["low"].diff()
+    plus_dm = np.where((up > down) & (up > 0), up, 0.0)
+    minus_dm = np.where((down > up) & (down > 0), down, 0.0)
+    atr = compute_atr(df, period).replace(0.0, np.nan)
+    plus_di = 100.0 * pd.Series(plus_dm, index=df.index).ewm(alpha=1.0 / period, adjust=False).mean() / atr
+    minus_di = 100.0 * pd.Series(minus_dm, index=df.index).ewm(alpha=1.0 / period, adjust=False).mean() / atr
+    dx = 100.0 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0.0, np.nan)
+    adx = dx.ewm(alpha=1.0 / period, adjust=False).mean()
+    return adx, plus_di, minus_di
+
+
+def build_market_24_features(df_m5: pd.DataFrame, df_h1: pd.DataFrame, point: float) -> pd.DataFrame:
+    df = df_m5.copy()
+    c = df["close"]
+    atr = compute_atr(df, 14).replace(0.0, np.nan)
+    ema20 = c.ewm(span=20, adjust=False).mean()
+    ema50 = c.ewm(span=50, adjust=False).mean()
+    ema200 = c.ewm(span=200, adjust=False).mean()
+    rsi14 = compute_rsi(c, 14)
+    adx14, pdi, mdi = compute_adx(df, 14)
+    bb_mid = c.rolling(20).mean()
+    bb_std = c.rolling(20).std()
+    bb_up = bb_mid + 2.0 * bb_std
+    bb_lo = bb_mid - 2.0 * bb_std
+    bar_range = (df["high"] - df["low"]).clip(lower=point)
+
+    # H1 trend bias merged backward (strictly closed H1 bars -> no look-ahead)
+    h1 = df_h1[["time", "close"]].copy()
+    h1["h1_atr"] = compute_atr(df_h1, 14).replace(0.0, np.nan)
+    h1["h1_ema20"] = h1["close"].ewm(span=20, adjust=False).mean()
+    h1["h1_ema50"] = h1["close"].ewm(span=50, adjust=False).mean()
+    h1["h1_bias"] = ((h1["h1_ema20"] - h1["h1_ema50"]) / h1["h1_atr"]).shift(1)
+    h1["h1_time"] = h1["time"]
+    merged = pd.merge_asof(df.sort_values("time"), h1[["h1_time", "h1_bias"]].sort_values("h1_time"),
+                           left_on="time", right_on="h1_time", direction="backward")
+
+    feat = pd.DataFrame(index=df.index)
+    feat["ret_1"] = np.log(c / c.shift(1)) * c / atr
+    feat["ret_3"] = (c - c.shift(3)) / atr
+    feat["ret_10"] = (c - c.shift(10)) / atr
+    feat["close_ema20_atr"] = (c - ema20) / atr
+    feat["close_ema50_atr"] = (c - ema50) / atr
+    feat["close_ema200_atr"] = (c - ema200) / atr
+    feat["ema20_ema50_atr"] = (ema20 - ema50) / atr
+    feat["ema20_slope_atr"] = (ema20 - ema20.shift(3)) / (3.0 * atr)
+    feat["rsi_14_norm"] = (rsi14 - 50.0) / 25.0
+    feat["adx_14_norm"] = (adx14 - 25.0) / 15.0
+    feat["di_diff_norm"] = (pdi - mdi) / 50.0
+    feat["atr_rel_ratio"] = (atr / c) * 100.0
+    feat["atr_expansion"] = atr / atr.rolling(20).mean().replace(0.0, np.nan) - 1.0
+    feat["bb_width_norm"] = (bb_up - bb_lo) / c * 100.0
+    feat["bb_pos"] = (c - bb_mid) / (0.5 * (bb_up - bb_lo)).replace(0.0, np.nan)
+    feat["range_compression"] = bar_range / atr - 1.0
+    feat["body_ratio"] = (c - df["open"]) / bar_range
+    feat["upper_wick_ratio"] = (df["high"] - np.maximum(df["open"], c)) / bar_range
+    feat["lower_wick_ratio"] = (np.minimum(df["open"], c) - df["low"]) / bar_range
+    feat["spread_atr_ratio"] = (df["spread"] * point) / atr
+    feat["tick_vol_ratio"] = df["tick_volume"] / df["tick_volume"].rolling(20).mean().replace(0.0, np.nan) - 1.0
+    feat["h1_trend_bias"] = merged["h1_bias"].values
+    hours = df["time"].dt.hour.astype(float)
+    feat["hour_sin"] = np.sin(2.0 * np.pi * hours / 24.0)
+    feat["hour_cos"] = np.cos(2.0 * np.pi * hours / 24.0)
+
+    return feat.clip(-5.0, 5.0), atr
+
+
+def export_onnx(model, n_features: int, output_name: str, out_path: Path):
+    initial_type = [("features", FloatTensorType([1, n_features]))]
+    onx = convert_sklearn(
+        model,
+        initial_types=initial_type,
+        options={id(model): {"zipmap": False}},
+        target_opset=15,
+    )
+    # Remove label output (output[0]) and rename probability tensor everywhere
+    prob_out = onx.graph.output[1]
+    old_name = prob_out.name
+    prob_out.name = output_name
+    for node in onx.graph.node:
+        for idx, inp in enumerate(node.input):
+            if inp == old_name:
+                node.input[idx] = output_name
+        for idx, out in enumerate(node.output):
+            if out == old_name:
+                node.output[idx] = output_name
+    onx.graph.output.remove(onx.graph.output[0])
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with out_path.open("wb") as f:
+        f.write(onx.SerializeToString())
+
+    sess = ort.InferenceSession(str(out_path))
+    dummy = np.zeros((1, n_features), dtype=np.float32)
+    res = sess.run([output_name], {"features": dummy})[0]
+    assert res.shape[0] == 1 and np.isfinite(res).all(), f"Invalid ONNX output for {out_path}"
+    print(f"Verified ONNX export: {out_path.name} -> input (1,{n_features}), output {res.shape}")
+
+
+def train_and_evaluate(X: np.ndarray, y: np.ndarray, expected_classes: int, name: str, out_name: str, out_path: Path):
+    n = len(X)
+    i_tr = int(n * 0.60)
+    i_val = int(n * 0.80)
+    X_tr, y_tr = X[:i_tr], y[:i_tr]
+    X_val, y_val = X[i_tr:i_val], y[i_tr:i_val]
+    X_te, y_te = X[i_val:], y[i_val:]
+
+    clf = Pipeline([
+        ("scaler", StandardScaler()),
+        ("mlp", MLPClassifier(
+            hidden_layer_sizes=(64, 32),
+            activation="relu",
+            alpha=1e-3,
+            max_iter=200,
+            early_stopping=True,
+            validation_fraction=0.1,
+            random_state=42,
+        )),
+    ])
+    clf.fit(X_tr, y_tr)
+    assert len(clf.classes_) == expected_classes, f"{name}: expected {expected_classes} classes, got {clf.classes_}"
+
+    val_prob = clf.predict_proba(X_val)
+    te_prob = clf.predict_proba(X_te)
+    te_pred = clf.predict(X_te)
+    print(f"\n=== {name} OOS Test Metrics (n={len(X_te)}) ===")
+    print(f"Val LogLoss: {log_loss(y_val, val_prob, labels=list(range(expected_classes))):.4f}")
+    print(f"Test Acc: {accuracy_score(y_te, te_pred):.4f} | Test LogLoss: {log_loss(y_te, te_prob, labels=list(range(expected_classes))):.4f}")
+    print(classification_report(y_te, te_pred, zero_division=0))
+
+    export_onnx(clf, X.shape[1], out_name, out_path)
+    return sha256_file(out_path)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--symbol", default="XAUUSDm")
+    parser.add_argument("--point", type=float, default=0.001)
+    parser.add_argument("--bars", type=int, default=20000)
+    parser.add_argument("--horizon", type=int, default=6, help="Forward M5 bars for direction label")
+    args = parser.parse_args()
+
+    root = Path(__file__).resolve().parent.parent
+    df_m5, df_h1 = load_mt5_bars(args.symbol, args.bars)
+    feat_24, atr = build_market_24_features(df_m5, df_h1, args.point)
+
+    # Strictly forward-looking labels (no leakage into features)
+    fwd_ret = (df_m5["close"].shift(-args.horizon) - df_m5["close"]) / atr
+    y_dir = np.where(fwd_ret > 0.75, 0, np.where(fwd_ret < -0.75, 1, 2))  # 0=BUY,1=SELL,2=HOLD
+
+    # Regime labels: 0=SIDEWAY,1=BULL,2=BEAR,3=HIGH_VOL,4=ABNORMAL
+    y_reg = np.where((feat_24["atr_expansion"] > 1.5) | (feat_24["spread_atr_ratio"] > 0.25), 4,
+            np.where(feat_24["atr_expansion"] > 0.6, 3,
+            np.where(feat_24["ema20_ema50_atr"] > 0.5, 1,
+            np.where(feat_24["ema20_ema50_atr"] < -0.5, 2, 0))))
+
+    valid = feat_24.notna().all(axis=1) & fwd_ret.notna()
+    X24 = feat_24.loc[valid].to_numpy(dtype=np.float32)
+    y_dir = y_dir[valid.values]
+    y_reg = y_reg[valid.values]
+
+    dir_sha = train_and_evaluate(X24, y_dir, 3, "Direction", "probabilities", root / "Models/ob_maat_direction_v1.onnx")
+    reg_sha = train_and_evaluate(X24, y_reg, 5, "Regime", "regime_probs", root / "Models/ob_maat_regime_v1.onnx")
+
+    manifest_path = root / "Models/manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["models_present"] = True
+    manifest["models"]["direction"]["sha256"] = dir_sha
+    manifest["models"]["regime"]["sha256"] = reg_sha
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    print(f"\nUpdated {manifest_path} with real ONNX SHA-256 checksums.")
+
+
+if __name__ == "__main__":
+    main()

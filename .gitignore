@@ -1,0 +1,17 @@
+# MT5 / MetaEditor temporary & log files
+*.log
+Logs/
+*.tmp
+*.bak
+
+# Python cache & virtualenvs
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

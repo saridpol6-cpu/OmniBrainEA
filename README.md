@@ -1,0 +1,101 @@
+# OmniBrain AI Multi-Asset Adaptive Trader (OB-MAAT)
+
+Expert Advisor (EA) สำหรับ **MetaTrader 5 (MQL5)** ที่ออกแบบตามสถาปัตยกรรมเชิงสถาบัน รองรับหลายประเภทสินทรัพย์แบบปรับตัวอัตโนมัติ (Adaptive Asset Profile) ร่วมกับการประมวลผล **Local ONNX Inference** บนเครื่อง (ไม่พึ่งพา API ภายนอก) และมีระบบ **Deterministic Risk Gate** คุมความเสี่ยงอย่างเข้มงวด
+
+---
+
+## กฎความปลอดภัยหลัก (Hard Invariants)
+- **1 กราฟ = 1 สัญลักษณ์ (`_Symbol`) = 1 EA Instance = 1 Magic Number:** เทรดและจัดการเฉพาะ `_Symbol` บนกราฟที่ติด EA เท่านั้น ไม่สแกน Market Watch และไม่ส่งคำสั่งข้ามสัญลักษณ์
+- **Symbol + Magic Isolation:** กรอง Position / Order / Deal ด้วย `_Symbol` และ `InpMagicNumber` ทุกจุด (ไม่ยุ่งกับออเดอร์มือ Magic 0 หรือ EA ตัวอื่น) และตรวจจับ `MAGIC_CONFLICT` อัตโนมัติ
+- **No Martingale / Bounded Recovery:** ไม่มี Martingale หรือการเพิ่ม Lot หลังขาดทุน; Grid และ Hedge **ปิดเป็นค่าเริ่มต้น (`false`)** และจำกัดขอบเขตความเสี่ยงชัดเจน
+- **Deterministic Risk Gate:** AI เป็นเพียงตัวช่วยเสนอความเห็น (Advisory) ไม่สามารถข้ามขีดจำกัดความเสี่ยงของ `RiskGate` หรือ Safe Mode ได้
+- **Safe Defaults:** ค่าเริ่มต้นเริ่มที่ `MODE_SCAN_ONLY` และ `InpAllowNewEntries = false`
+
+---
+
+## โครงสร้างโปรเจกต์
+
+```text
+OmniBrain_MAAT/
+├── OmniBrain_MAAT.mq5          # ไฟล์หลัก EA (Inputs, OnInit, OnTick, OnTimer, OnChartEvent, OnTradeTransaction)
+├── OmniBrain_MAAT.ex5          # ไฟล์คอมไพล์พร้อมใช้งาน (0 errors, 0 warnings)
+├── Config/
+│   └── default_inputs.set      # ค่าพารามิเตอร์เริ่มต้นสำหรับ Strategy Tester / Chart
+├── Include/
+│   ├── Core/                   # Contracts, System, Identity, SymbolSpec, Validator, AssetProfile, State
+│   ├── AI/                     # ONNX, Features, Direction, Regime, Recovery
+│   ├── Strategy/               # Regime, MTF, Trend, MeanReversion, Breakout, Structure, Signal
+│   ├── Risk/                   # RiskManager, RiskGate, Drawdown, Exposure, Margin
+│   ├── Execution/              # Execution, Position, Basket, Exit
+│   ├── Recovery/               # Grid (1.0x), Hedge (Cost-Aware), Recovery
+│   ├── Interface/              # Dashboard (Dark Quant Terminal UI 9 ส่วน)
+│   └── Diagnostics/            # Logger (Ring Buffer + File Log), Performance Monitor
+├── Models/
+│   ├── manifest.json           # Schema v1.0.0 + SHA-256 checksums
+│   ├── ob_maat_direction_v1.onnx
+│   └── ob_maat_regime_v1.onnx
+├── Training/
+│   ├── train_onnx.py           # สคริปต์เทรน ONNX จริงจากข้อมูล MT5 (Chronological Split, Leakage-Free)
+│   └── requirements.txt        # แพ็กเกจ Python สำหรับเทรนโมเดล
+└── Tests/
+    ├── QA_Report.md            # รายงานตรวจสอบ Static Audit และสถานะการทดสอบ
+    └── Test_*.mq5 / *.ex5      # สคริปต์ MQL5 Unit Tests (4 ชุด)
+```
+
+---
+
+## วิธีติดตั้งและใช้งานใน MetaTrader 5
+
+1. เปิด MT5 → เมนู **File → Open Data Folder**
+2. คัดลอกโฟลเดอร์ `OmniBrain_MAAT/` ไปวางที่:
+   `MQL5\Experts\OmniBrain_MAAT\`
+3. คัดลอกไฟล์ใน `Models/` (`ob_maat_direction_v1.onnx`, `ob_maat_regime_v1.onnx`, `manifest.json`) ไปวางที่:
+   `MQL5\Files\Models\` *(และแนะนำให้วางสำเนาไว้ที่ `Terminal\Common\Files\Models\` ด้วย)*
+4. ใน MT5 กดคลิกขวาที่ **Expert Advisors** ใน Navigator → **Refresh**
+5. หากต้องการคอมไพล์ใหม่: กด **F4** เปิด MetaEditor → เปิด `OmniBrain_MAAT.mq5` → กด **F7 (Compile)**
+
+### ค่าแนะนำสำหรับทดสอบใน Strategy Tester (`XAUUSDm` / ทองคำ 3 ทศนิยม)
+- **Timeframe:** `M5` (สอดคล้องกับค่าเริ่มต้น `InpEntryTF = PERIOD_M5`)
+- `InpTradingMode` = `MODE_DEMO`
+- `InpAllowNewEntries` = `true`
+- `InpONNXRequired` = `true` (หากใช้ไฟล์ `.onnx` ใน `Models/`) หรือ `false` (หากต้องการทดสอบเฉพาะ Strategy)
+- `InpMaxSpreadPoints` = `500`
+- `InpSlippagePoints` (`Max Deviation (Points)`) = `50`
+
+---
+
+## วิธีพัฒนาต่อบนคอมพิวเตอร์เครื่องอื่น
+
+### 1. Clone โปรเจกต์
+```bash
+git clone https://github.com/saridpol6-cpu/OmniBrainEA.git
+cd OmniBrainEA
+```
+
+### 2. คอมไพล์ EA ด้วย MetaEditor (Command Line หรือ GUI)
+```powershell
+Start-Process -FilePath "C:\Program Files\MetaTrader 5\MetaEditor64.exe" -ArgumentList '/compile:"<PATH_TO_REPO>\OmniBrain_MAAT.mq5"','/log' -Wait
+```
+> หมายเหตุ: หากแก้ไขไฟล์ `.mqh` ต้องคอมไพล์ `OmniBrain_MAAT.mq5` ใหม่ทุกครั้งเพื่อให้ `.ex5` อัปเดต
+
+### 3. เทรนโมเดล ONNX ใหม่ (Python 3.11 64-bit)
+```powershell
+pip install -r Training\requirements.txt
+# เปิด MT5 Terminal ทิ้งไว้ก่อนรัน
+python Training\train_onnx.py --symbol XAUUSDm --point 0.001 --bars 20000
+```
+สคริปต์จะดึงแท่งเทียน `M5` + `H1` จาก MT5, แบ่ง Train/Val/Test ตามลำดับเวลา (`60% / 20% / 20%`), ตรวจสอบด้วย `onnxruntime`, บันทึก `.onnx` ลง `Models/` และอัปเดต `sha256` ใน `Models/manifest.json` ให้อัตโนมัติ
+
+---
+
+## ประวัติการพัฒนา (Development History)
+
+ดูรายละเอียดเพิ่มเติมได้ที่ [CHANGELOG.md](CHANGELOG.md)
+
+| เวอร์ชัน / วันที่ | สรุปการเปลี่ยนแปลง |
+| :--- | :--- |
+| **v1.0.0** (2026-12-09) | พัฒนาสถาปัตยกรรม OB-MAAT ครบทุกโมดูล (`Core`, `AI`, `Strategy`, `Risk`, `Execution`, `Recovery`, `Interface`, `Diagnostics`), คอมไพล์ผ่าน `0 errors, 0 warnings`, สร้างชุดทดสอบ MQL5 4 สคริปต์ และ `Tests/QA_Report.md` |
+| **v1.0.1** (2026-12-09) | ปรับสเกล `ASSET_METALS` สำหรับทองคำ 3 ทศนิยม (`metal_scale = 6.0`, `max_atr_points = 48000.0`) แก้ปัญหา `SAFE MODE [ABNORMAL_VOL]` บน `XAUUSDm` |
+| **v1.0.2** (2026-12-09) | ปรับค่าเริ่มต้น `InpEntryTF` เป็น `PERIOD_M5` และเพิ่มสคริปต์เทรน ONNX จริง (`Training/train_onnx.py`) พร้อมเทรน `ob_maat_direction_v1.onnx` และ `ob_maat_regime_v1.onnx` จากข้อมูล `XAUUSDm` 20,000 แท่ง |
+| **v1.0.3** (2026-12-09) | เพิ่ม `#property tester_file` ใน `OmniBrain_MAAT.mq5` เพื่อให้ MT5 Strategy Tester โหลดไฟล์ `.onnx` และ `manifest.json` เข้า Agent Sandbox อัตโนมัติ |
+| **v1.0.4** (2026-12-10) | จัดทำ `.gitignore`, `README.md` ภาษาไทย, `CHANGELOG.md` และอัปโหลดขึ้น GitHub สำหรับพัฒนาต่อข้ามเครื่อง |

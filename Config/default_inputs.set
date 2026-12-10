@@ -1,0 +1,22 @@
+; OB-MAAT Default Input Preset (Safe Institutional Defaults)
+InpMagicNumber=20260401
+InpTradingMode=0
+InpAllowNewEntries=false
+InpRegimeTF=16385
+InpEntryTF=5
+InpONNXRequired=true
+InpUseGrid=false
+InpUseHedge=false
+InpMaxGridLevels=3
+InpMaxHedgeRatio=0.50
+InpRiskPerTradePct=0.50
+InpMaxDailyDDPct=3.00
+InpMaxTotalDDPct=8.00
+InpMaxBasketDDPct=4.00
+InpMaxSpreadPoints=50.00
+InpMaxQuoteAgeSec=15
+InpMaxConsecutiveErrors=5
+InpExecutionRetries=3
+InpSlippagePoints=20
+InpEnableFileLog=true
+InpShowDashboard=true

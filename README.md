@@ -4,6 +4,19 @@ Expert Advisor (EA) สำหรับ **MetaTrader 5 (MQL5)** ที่ออ�
 
 ---
 
+## สถานะล่าสุด
+
+| รายการ | ค่า |
+| :--- | :--- |
+| เวอร์ชัน core | **v1.6.0** (`#property version "1.60"`) |
+| EA แยกรายสินทรัพย์ | **`OmniBrain_BTC.mq5` v1.0.0** (core v1.6.0) |
+| แก้ไขโค้ด EA ล่าสุด | **2026-12-10 19:05** (Asia/Bangkok, UTC+7) — commit `2accf57` |
+| ไบนารี `.ex5` | ยังเป็น v1.4.0 — ต้องกด F7 ใหม่ |
+
+รายการอัปเดตและเวลาที่แก้ไขของทุกเวอร์ชันอยู่ใน [CHANGELOG.md](CHANGELOG.md)
+
+---
+
 ## กฎความปลอดภัยหลัก (Hard Invariants)
 - **1 กราฟ = 1 สัญลักษณ์ (`_Symbol`) = 1 EA Instance = 1 Magic Number:** เทรดและจัดการเฉพาะ `_Symbol` บนกราฟที่ติด EA เท่านั้น ไม่สแกน Market Watch และไม่ส่งคำสั่งข้ามสัญลักษณ์
 - **Symbol + Magic Isolation:** กรอง Position / Order / Deal ด้วย `_Symbol` และ `InpMagicNumber` ทุกจุด (ไม่ยุ่งกับออเดอร์มือ Magic 0 หรือ EA ตัวอื่น) และตรวจจับ `MAGIC_CONFLICT` อัตโนมัติ
@@ -59,6 +72,7 @@ OmniBrain_MAAT/
 1. เปิด MT5 → เมนู **File → Open Data Folder**
 2. คัดลอก `OmniBrain_MAAT.mq5` (และ/หรือ `OmniBrain_MAAT.ex5`) ไปวางที่:
    `MQL5\Experts\OmniBrain_MAAT\`
+   - หากใช้ EA แยกรายสินทรัพย์ ให้คัดลอก `OmniBrain_BTC.mq5` แทน (หรือวางทั้งสองไฟล์ในโฟลเดอร์เดียวกัน)
 3. คัดลอกไฟล์ใน `Models/` (`ob_maat_direction_v1.onnx`, `ob_maat_regime_v1.onnx`, `manifest.json`, `calibration.json`) ไปวางที่:
    `MQL5\Files\Models\` *(และแนะนำให้วางสำเนาไว้ที่ `Terminal\Common\Files\Models\` ด้วย)*
 4. ใน MT5 กดคลิกขวาที่ **Expert Advisors** ใน Navigator → **Refresh**
@@ -154,6 +168,8 @@ python Training\train_onnx.py --symbol XAUUSDm --point 0.001 --bars 20000
 ## ประวัติการพัฒนา (Development History)
 
 ดูรายละเอียดเพิ่มเติมได้ที่ [CHANGELOG.md](CHANGELOG.md)
+
+เวลาที่แก้ไขของแต่ละเวอร์ชันอยู่ในหัวข้อ “เวลาที่แก้ไข” ใน `CHANGELOG.md` (Asia/Bangkok, UTC+7)
 
 | เวอร์ชัน / วันที่ | สรุปการเปลี่ยนแปลง |
 | :--- | :--- |

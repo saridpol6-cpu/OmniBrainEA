@@ -17,25 +17,27 @@ Expert Advisor (EA) สำหรับ **MetaTrader 5 (MQL5)** ที่ออ�
 
 ```text
 OmniBrain_MAAT/
-├── OmniBrain_MAAT.mq5          # ไฟล์หลัก EA (Inputs, OnInit, OnTick, OnTimer, OnChartEvent, OnTradeTransaction)
+├── OmniBrain_MAAT.mq5          # ไฟล์หลัก EA แบบรวมไฟล์เดียว (Self-contained, ไม่ต้องใช้ Include/ ตอนติดตั้ง)
 ├── OmniBrain_MAAT.ex5          # ไฟล์คอมไพล์พร้อมใช้งาน (0 errors, 0 warnings)
 ├── Config/
 │   └── default_inputs.set      # ค่าพารามิเตอร์เริ่มต้นสำหรับ Strategy Tester / Chart
-├── Include/
+├── Include/                    # ซอร์สโค้ดแบบแยกโมดูล (ใช้พัฒนาต่อและรัน Tests/)
 │   ├── Core/                   # Contracts, System, Identity, SymbolSpec, Validator, AssetProfile, State
-│   ├── AI/                     # ONNX, Features, Direction, Regime, Recovery
+│   ├── AI/                     # ONNX, Features, Direction, Regime, Recovery, ModelTrainer
 │   ├── Strategy/               # Regime, MTF, Trend, MeanReversion, Breakout, Structure, Signal
 │   ├── Risk/                   # RiskManager, RiskGate, Drawdown, Exposure, Margin
-│   ├── Execution/              # Execution, Position, Basket, Exit
+│   ├── Execution/              # Execution, Position, Basket, Exit (Adaptive Trailing Start/Stop)
 │   ├── Recovery/               # Grid (1.0x), Hedge (Cost-Aware), Recovery
-│   ├── Interface/              # Dashboard (Dark Quant Terminal UI 9 ส่วน)
+│   ├── Interface/              # Dashboard (Dark Quant Terminal UI ย่อ/ขยายได้ทีละส่วน)
 │   └── Diagnostics/            # Logger (Ring Buffer + File Log), Performance Monitor
 ├── Models/
 │   ├── manifest.json           # Schema v1.0.0 + SHA-256 checksums
 │   ├── ob_maat_direction_v1.onnx
 │   └── ob_maat_regime_v1.onnx
 ├── Training/
-│   ├── train_onnx.py           # สคริปต์เทรน ONNX จริงจากข้อมูล MT5 (Chronological Split, Leakage-Free)
+│   ├── train_onnx.py           # สคริปต์เทรน ONNX (รองรับทั้ง MT5 และ --from-csv)
+│   ├── train_watcher.py        # Watcher รับคำสั่งเทรนจากปุ่ม TRAIN MODEL บน Dashboard
+│   ├── bundle_mq5.py           # สคริปต์รวม Include/**/*.mqh เป็น OmniBrain_MAAT.mq5 ไฟล์เดียว
 │   └── requirements.txt        # แพ็กเกจ Python สำหรับเทรนโมเดล
 └── Tests/
     ├── QA_Report.md            # รายงานตรวจสอบ Static Audit และสถานะการทดสอบ
@@ -46,13 +48,20 @@ OmniBrain_MAAT/
 
 ## วิธีติดตั้งและใช้งานใน MetaTrader 5
 
+> `OmniBrain_MAAT.mq5` เป็นไฟล์ EA แบบรวมระบบเป็นไฟล์เดียวแล้ว (ยกเว้นไฟล์โมเดลใน `Models/`) จึงติดตั้งง่ายมาก:
+
 1. เปิด MT5 → เมนู **File → Open Data Folder**
-2. คัดลอกโฟลเดอร์ `OmniBrain_MAAT/` ไปวางที่:
+2. คัดลอก `OmniBrain_MAAT.mq5` (และ/หรือ `OmniBrain_MAAT.ex5`) ไปวางที่:
    `MQL5\Experts\OmniBrain_MAAT\`
 3. คัดลอกไฟล์ใน `Models/` (`ob_maat_direction_v1.onnx`, `ob_maat_regime_v1.onnx`, `manifest.json`) ไปวางที่:
    `MQL5\Files\Models\` *(และแนะนำให้วางสำเนาไว้ที่ `Terminal\Common\Files\Models\` ด้วย)*
 4. ใน MT5 กดคลิกขวาที่ **Expert Advisors** ใน Navigator → **Refresh**
 5. หากต้องการคอมไพล์ใหม่: กด **F4** เปิด MetaEditor → เปิด `OmniBrain_MAAT.mq5` → กด **F7 (Compile)**
+
+### ฟีเจอร์เด่นด้านการใช้งานและประสิทธิภาพ
+- **Dashboard ย่อ/ขยายได้ทีละส่วน:** กดปุ่ม `[-]` / `[+]` ที่หัวข้อแต่ละส่วน (`MARKET`, `AI / ONNX`, `SIGNAL`, `POSITION / BASKET`, `RECOVERY`, `RISK & DRAWDOWN GATE`, `CONTROLS`) เพื่อประหยัดพื้นที่บนกราฟ
+- **ปรับค่าอัตโนมัติตามสินทรัพย์ (Adaptive Asset Profile):** รองรับ `BTC`/Crypto (2/1/0-digit), `XAU`/Metals, `US30`/`NAS100`/`SPX500`/Indices, `Energy` และ `FX` โดยปรับสเกลจุด, ATR, Spread และ **Auto-Adaptive Trailing Start / Trailing Stop** ให้อัตโนมัติ
+- **เพิ่มความเร็ว Backtest:** แคชผลคำนวณระดับ Closed-Bar, ลดงาน UI/Timer/Log ใน Strategy Tester และลดการเรียก API ซ้ำต่อ tick โดยคง Logic การเทรดและการคุมความเสี่ยงเดิม 100%
 
 ### ค่าแนะนำสำหรับทดสอบใน Strategy Tester (`XAUUSDm` / ทองคำ 3 ทศนิยม)
 - **Timeframe:** `M5` (สอดคล้องกับค่าเริ่มต้น `InpEntryTF = PERIOD_M5`)
@@ -72,19 +81,26 @@ git clone https://github.com/saridpol6-cpu/OmniBrainEA.git
 cd OmniBrainEA
 ```
 
-### 2. คอมไพล์ EA ด้วย MetaEditor (Command Line หรือ GUI)
+### 2. รวมไฟล์และคอมไพล์ EA ด้วย MetaEditor (Command Line หรือ GUI)
 ```powershell
-Start-Process -FilePath "C:\Program Files\MetaTrader 5\MetaEditor64.exe" -ArgumentList '/compile:"<PATH_TO_REPO>\OmniBrain_MAAT.mq5"','/log' -Wait
+# หากแก้ไขไฟล์ใน Include/**/*.mqh ให้รวมเป็นไฟล์เดียวก่อนคอมไพล์
+python Training\bundle_mq5.py
+Start-Process -FilePath "C:\Program Files\MetaTrader 5 EXNESS\MetaEditor64.exe" -ArgumentList '/compile:"<PATH_TO_REPO>\OmniBrain_MAAT.mq5"','/log' -Wait
 ```
-> หมายเหตุ: หากแก้ไขไฟล์ `.mqh` ต้องคอมไพล์ `OmniBrain_MAAT.mq5` ใหม่ทุกครั้งเพื่อให้ `.ex5` อัปเดต
+> หมายเหตุ: หากแก้ไขไฟล์ `.mqh` ใน `Include/` ต้องรัน `python Training\bundle_mq5.py` เพื่ออัปเดต `OmniBrain_MAAT.mq5` แล้วคอมไพล์ใหม่ทุกครั้งเพื่อให้ `.ex5` อัปเดต
 
-### 3. เทรนโมเดล ONNX ใหม่ (Python 3.11 64-bit)
+### 3. เทรนโมเดล ONNX ใหม่ผ่านปุ่ม `TRAIN MODEL` บน Dashboard หรือ CLI (Python 3.11 64-bit)
 ```powershell
 pip install -r Training\requirements.txt
-# เปิด MT5 Terminal ทิ้งไว้ก่อนรัน
+
+# วิธีที่ 1 (แนะนำ): เทรนจากปุ่ม TRAIN MODEL บน Dashboard ใน MT5
+python Training\train_watcher.py
+# เปิด MT5 แล้วกดปุ่ม TRAIN MODEL บน Dashboard -> EA จะส่งออก CSV, เทรน ONNX และ Hot-Reload อัตโนมัติ
+
+# วิธีที่ 2: เทรนตรงผ่าน CLI จากข้อมูล MT5
 python Training\train_onnx.py --symbol XAUUSDm --point 0.001 --bars 20000
 ```
-สคริปต์จะดึงแท่งเทียน `M5` + `H1` จาก MT5, แบ่ง Train/Val/Test ตามลำดับเวลา (`60% / 20% / 20%`), ตรวจสอบด้วย `onnxruntime`, บันทึก `.onnx` ลง `Models/` และอัปเดต `sha256` ใน `Models/manifest.json` ให้อัตโนมัติ
+สคริปต์จะใช้ข้อมูล `M5` + `H1` แบ่ง Train/Val/Test ตามลำดับเวลา (`60% / 20% / 20%`), ตรวจสอบด้วย `onnxruntime`, บันทึก `.onnx` ลง `Models/` (และ `Common\Files\Models\`) พร้อมอัปเดต `sha256` ใน `Models/manifest.json` ให้อัตโนมัติ
 
 ---
 
@@ -99,3 +115,5 @@ python Training\train_onnx.py --symbol XAUUSDm --point 0.001 --bars 20000
 | **v1.0.2** (2026-12-09) | ปรับค่าเริ่มต้น `InpEntryTF` เป็น `PERIOD_M5` และเพิ่มสคริปต์เทรน ONNX จริง (`Training/train_onnx.py`) พร้อมเทรน `ob_maat_direction_v1.onnx` และ `ob_maat_regime_v1.onnx` จากข้อมูล `XAUUSDm` 20,000 แท่ง |
 | **v1.0.3** (2026-12-09) | เพิ่ม `#property tester_file` ใน `OmniBrain_MAAT.mq5` เพื่อให้ MT5 Strategy Tester โหลดไฟล์ `.onnx` และ `manifest.json` เข้า Agent Sandbox อัตโนมัติ |
 | **v1.0.4** (2026-12-10) | จัดทำ `.gitignore`, `README.md` ภาษาไทย, `CHANGELOG.md` และอัปโหลดขึ้น GitHub สำหรับพัฒนาต่อข้ามเครื่อง |
+| **v1.1.0** (2026-12-10) | รวมระบบเป็น `OmniBrain_MAAT.mq5` ไฟล์เดียว (`Training/bundle_mq5.py`), เพิ่มปุ่ม `TRAIN MODEL` + `train_watcher.py` + Hot-Reload ONNX และปรับปรุงความเร็ว Backtest โดยคง Logic เดิม 100% |
+| **v1.2.0** (2026-12-10) | ปรับ Dashboard ให้ย่อ/ขยายได้ทีละส่วน, แก้ป้ายสถานะการเทรนให้ชัดเจน, เพิ่ม Auto-Adaptive Trailing Start/Stop ใน `Exit.mqh` และขยาย Asset Profile สำหรับ `BTC`, `XAU`, `US30`, `Energy` และ `FX` |

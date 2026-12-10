@@ -1,5 +1,25 @@
 # Changelog — OmniBrain AI Multi-Asset Adaptive Trader (OB-MAAT)
 
+## [1.2.0] - 2026-12-10
+### Added
+- **Collapsible Dashboard Sections** (`Include/Interface/Dashboard.mqh`): เพิ่มปุ่ม `[-]` / `[+]` สำหรับย่อ/ขยายแต่ละส่วนแยกอิสระ (`MARKET`, `AI / ONNX`, `SIGNAL`, `POSITION / BASKET`, `RECOVERY`, `RISK & DRAWDOWN GATE`, `CONTROLS`) พร้อม `ReflowLayout()` ปรับตำแหน่ง Y อัตโนมัติไม่ให้ปุ่มด้านล่างถูกตัด
+- **Auto-Adaptive Trailing Start / Stop** (`Include/Execution/Exit.mqh`, `Include/Core/AssetProfile.mqh`): เพิ่ม `AdaptiveTrailingConfig` (`use_adaptive_trailing = true`) คำนวณระยะ Trailing Start (`max(trail_start_r * 1R, trail_start_atr_mult * ATR)`), Trailing Distance และ Trailing Step อัตโนมัติตามสินทรัพย์และ ATR พร้อมตรวจ `STOPLEVEL` / `FREEZELEVEL` และ `tick_size`
+- **Enhanced Multi-Asset Profiles** (`Include/Core/AssetProfile.mqh`): ขยาย `DetectAssetClass` และเพิ่ม `ComputeAssetPointScale` รองรับสเกลจุดและทศนิยมเฉพาะของ `BTC`/Crypto (2/1/0-digit, ขยายเพดาน spread clamp เป็น `100,000`), `XAU`/Metals, `US30`/`NAS100`/`SPX500`/`GER40`/Indices, `Energy` (`WTI`/`BRENT`/`NGAS`) และ `FX`
+
+### Fixed
+- **Training Button & Status Clarity** (`Include/Interface/Dashboard.mqh`, `Include/AI/ModelTrainer.mqh`): เปลี่ยนข้อความปุ่ม `TRAIN MODEL` ไม่ให้แสดง `READY (D:40%)` ที่อาจทำให้สับสนว่าค้างที่ 40% และแยกบรรทัดสถานะ `S9_TRN` (`Train: Done: DirAcc %.1f% | RegAcc %.1f%`) ออกมาแสดงผลชัดเจน
+
+## [1.1.0] - 2026-12-10
+### Added
+- **Single-File `.mq5` Bundle** (`OmniBrain_MAAT.mq5`, `Training/bundle_mq5.py`): รวมโมดูล `Include/**/*.mqh` ทั้ง 35 ไฟล์เข้าเป็น `OmniBrain_MAAT.mq5` ไฟล์เดียว (แยกเฉพาะโฟลเดอร์ `Models/`) เพื่อความสะดวกในการติดตั้งและคอมไพล์บน MT5
+- **Dashboard `TRAIN MODEL` & Hot-Reload System** (`Include/AI/ModelTrainer.mqh`, `Include/AI/ONNX.mqh`, `Include/AI/Recovery.mqh`, `Include/Interface/Dashboard.mqh`, `Training/train_watcher.py`): เพิ่มปุ่ม `TRAIN MODEL` และ `RELOAD AI` บน Dashboard ส่งออกแท่งเทียนปิดล่าสุด (`M5` / `H1`) ไปยัง `Common/Files/OB_MAAT/`, เทรนผ่าน `train_watcher.py` + `train_onnx.py --from-csv` (ปรับสูตร `ret_1` ให้ตรงกับ `Features.mqh`) และ Hot-Reload โมเดลเข้า EA อัตโนมัติ (บล็อกการทำงานใน Strategy Tester)
+
+### Changed
+- **Backtest Performance Optimization** (Logic เดิม 100%):
+  - แคชการคำนวณระดับ Closed-Bar ตาม `iTime(_Symbol, tf, 0)` ใน `Regime.mqh`, `MTF.mqh`, `Trend.mqh`, `MeanReversion.mqh`, `Breakout.mqh` และ `Structure.mqh`
+  - ข้าม `EventSetTimer(1)` ใน non-visual Tester, เพิ่ม `CDashboard::ShouldUpdate(force)` ลดการสร้าง `DashboardSnapshot` ทิ้ง, ลด `FileFlush()`/`LOG_INFO` ใน `Logger.mqh`
+  - รวมการดึง `SymbolInfoTick` เป็นครั้งเดียวต่อรอบ (`GetTickMetrics`), แคช `AssetProfile`, ให้ `Exit::ManageExits` คืนค่า `bool` เพื่อ `SyncServerState()` เฉพาะเมื่อมีการแก้ไขออเดอร์จริง และแคชค่า commission ต่อ `pos_id` ใน `Hedge.mqh`
+
 ## [1.0.4] - 2026-12-10
 ### Added
 - เพิ่ม `README.md` ภาษาไทยฉบับสมบูรณ์ (โครงสร้างโปรเจกต์, กฎความปลอดภัย, วิธีติดตั้งใน MT5, วิธีเทรน ONNX และคู่มือพัฒนาต่อบนเครื่องอื่น)

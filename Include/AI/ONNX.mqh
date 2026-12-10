@@ -346,8 +346,47 @@ public:
       return true;
    }
 
+   static string      SanitizeSymbolToken(const string symbol)
+   {
+      int len = StringLen(symbol);
+      if(len <= 0)
+         return "UNKNOWN";
+
+      string out = "";
+      for(int i = 0; i < len; i++)
+      {
+         ushort ch = StringGetCharacter(symbol, i);
+         if(ch < 32 || ch == '/' || ch == '\\' || ch == ':' || ch == '*' ||
+            ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|' || ch == ' ')
+            out += "_";
+         else
+            out += ShortToString(ch);
+      }
+      return (StringLen(out) > 0) ? out : "UNKNOWN";
+   }
+
+   static bool        ModelFileExists(const string rel_path)
+   {
+      if(StringLen(rel_path) == 0)
+         return false;
+      return (FileIsExist(rel_path, 0) || FileIsExist(rel_path, FILE_COMMON));
+   }
+
+   static string      ResolveSymbolModelPath(const string base_prefix, const string symbol, const string version_suffix = "_v1.onnx")
+   {
+      string sym_token = SanitizeSymbolToken(symbol);
+      if(StringLen(sym_token) > 0 && sym_token != "UNKNOWN")
+      {
+         string sym_path = base_prefix + "_" + sym_token + version_suffix;
+         if(ModelFileExists(sym_path))
+            return sym_path;
+      }
+      return base_prefix + version_suffix;
+   }
+
    ENUM_SYSTEM_STATUS GetStatus() const          { return m_status; }
    string             GetModelVersion() const    { return m_spec.version; }
+   string             GetFilePath() const        { return m_spec.file_path; }
    string             GetComputedSHA256() const  { return m_computed_sha256; }
    double             GetLastInferenceMs() const { return m_last_inference_ms; }
    datetime           GetLastInferenceAt() const { return m_last_inference_at; }

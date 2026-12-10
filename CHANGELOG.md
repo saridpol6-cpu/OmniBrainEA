@@ -1,5 +1,15 @@
 # Changelog — OmniBrain AI Multi-Asset Adaptive Trader (OB-MAAT)
 
+## [1.3.0] - 2026-12-10
+### Added
+- **Per-Asset / Per-Symbol ONNX Model Naming & Fallback** (`Include/AI/ONNX.mqh`, `Include/AI/Recovery.mqh`, `Include/AI/ModelTrainer.mqh`, `Training/train_onnx.py`, `Training/train_watcher.py`):
+  - เพิ่ม `SanitizeSymbolToken()` แปลงชื่อ `_Symbol` ให้ปลอดภัยต่อชื่อไฟล์ (แทนที่ `/\:*?"<>| ` เป็น `_`)
+  - บันทึกไฟล์โมเดลแยกตามสัญลักษณ์เป็น `Models/ob_maat_direction_<SYMBOL>_v1.onnx` และ `Models/ob_maat_regime_<SYMBOL>_v1.onnx` (ทั้งใน `Models/` และ `Common/Files/Models/`) พร้อมอัปเดต `symbol_models` ใน `Models/manifest.json` และข้อมูลไฟล์ + SHA-256 ใน `train_status.json`
+  - `CAIManager::Init()` และ `CAIManager::ReloadModels()` ค้นหาไฟล์เฉพาะสัญลักษณ์ (`*_<SYMBOL>_v1.onnx`) ก่อน และ fallback ไปยัง `ob_maat_direction_v1.onnx` / `ob_maat_regime_v1.onnx` อัตโนมัติหากยังไม่มีไฟล์เฉพาะสัญลักษณ์
+- **EA Versioning, MQL5 Header History & Auto-Backup** (`Include/Core/Contracts.mqh`, `OmniBrain_MAAT.mq5`, `Training/bundle_mq5.py`, `Backups/`):
+  - อัปเกรดเวอร์ชันเป็น `1.3.0` (`OB_MAAT_VERSION "1.3.0"`, `#property version "1.30"`) พร้อมเพิ่ม Version History comments ในหัวไฟล์ `Contracts.mqh` และ `OmniBrain_MAAT.mq5`
+  - เพิ่มระบบ Auto-Archive ใน `Training/bundle_mq5.py` สำรองไฟล์ `.mq5` และ `.ex5` เวอร์ชันก่อนหน้าลง `Backups/` อัตโนมัติก่อนเขียนทับ (พร้อมสำรอง `Backups/OmniBrain_MAAT_v1.2.0.mq5` และ `.ex5`) และรองรับการ re-bundle จาก `Include/**/*.mqh`
+
 ## [1.2.0] - 2026-12-10
 ### Added
 - **Collapsible Dashboard Sections** (`Include/Interface/Dashboard.mqh`): เพิ่มปุ่ม `[-]` / `[+]` สำหรับย่อ/ขยายแต่ละส่วนแยกอิสระ (`MARKET`, `AI / ONNX`, `SIGNAL`, `POSITION / BASKET`, `RECOVERY`, `RISK & DRAWDOWN GATE`, `CONTROLS`) พร้อม `ReflowLayout()` ปรับตำแหน่ง Y อัตโนมัติไม่ให้ปุ่มด้านล่างถูกตัด

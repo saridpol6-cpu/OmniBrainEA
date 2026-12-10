@@ -29,10 +29,31 @@ private:
    int               m_bars_m5;
    int               m_bars_h1;
    int               m_horizon;
+   string            m_dir_file;
+   string            m_reg_file;
    string            m_dir_sha256;
    string            m_reg_sha256;
    double            m_dir_acc;
    double            m_reg_acc;
+
+   //--- Sanitize symbol name into a safe filename token
+   string            SanitizeSymbolToken(const string symbol) const
+   {
+      int len = StringLen(symbol);
+      if(len <= 0)
+         return "UNKNOWN";
+      string out = "";
+      for(int i = 0; i < len; i++)
+      {
+         ushort ch = StringGetCharacter(symbol, i);
+         if(ch < 32 || ch == '/' || ch == '\\' || ch == ':' || ch == '*' ||
+            ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|' || ch == ' ')
+            out += "_";
+         else
+            out += ShortToString(ch);
+      }
+      return (StringLen(out) > 0) ? out : "UNKNOWN";
+   }
 
    //--- Minimal JSON string value extractor (flat key-value JSON)
    string            ExtractJsonString(const string json, const string key) const
@@ -141,10 +162,12 @@ private:
       if(point <= 0.0)
          point = 0.00001;
 
+      string sym_token = SanitizeSymbolToken(_Symbol);
       string json = StringFormat(
          "{\n"
          "  \"request_id\": %I64d,\n"
          "  \"symbol\": \"%s\",\n"
+         "  \"symbol_token\": \"%s\",\n"
          "  \"point\": %.10g,\n"
          "  \"bars_m5\": %d,\n"
          "  \"bars_h1\": %d,\n"
@@ -155,6 +178,7 @@ private:
          "}\n",
          req_id,
          _Symbol,
+         sym_token,
          point,
          m5_count,
          h1_count,
@@ -179,6 +203,8 @@ public:
       m_bars_m5           = 20000;
       m_bars_h1           = 2500;
       m_horizon           = 6;
+      m_dir_file          = "";
+      m_reg_file          = "";
       m_dir_sha256        = "";
       m_reg_sha256        = "";
       m_dir_acc           = 0.0;
@@ -296,6 +322,8 @@ public:
       }
       if(st == "DONE")
       {
+         m_dir_file    = ExtractJsonString(json, "dir_file");
+         m_reg_file    = ExtractJsonString(json, "reg_file");
          m_dir_sha256  = ExtractJsonString(json, "dir_sha256");
          m_reg_sha256  = ExtractJsonString(json, "reg_sha256");
          string d_acc  = ExtractJsonToken(json, "dir_acc");
@@ -324,6 +352,8 @@ public:
    ENUM_TRAIN_STATUS GetStatus() const      { return m_status; }
    string            GetStatusText() const  { return m_status_text; }
    string            GetLastError() const   { return m_last_error; }
+   string            GetDirFile() const     { return m_dir_file; }
+   string            GetRegFile() const     { return m_reg_file; }
    string            GetDirSHA256() const   { return m_dir_sha256; }
    string            GetRegSHA256() const   { return m_reg_sha256; }
    double            GetDirAccuracy() const { return m_dir_acc; }

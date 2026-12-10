@@ -57,8 +57,8 @@ def process_request(req_path: Path, common_files: Path, repo_root: Path):
             manifest_path=repo_models / "manifest.json",
         )
 
-        # Mirror updated models + manifest to MT5 Common/Files/Models for instant EA hot-reload
-        for fname in ("ob_maat_direction_v1.onnx", "ob_maat_regime_v1.onnx", "manifest.json"):
+        # Mirror updated per-symbol models + manifest to MT5 Common/Files/Models for instant EA hot-reload
+        for fname in (metrics["dir_file"], metrics["reg_file"], "manifest.json"):
             src = repo_models / fname
             if src.exists():
                 dst = common_models / fname
@@ -74,6 +74,10 @@ def process_request(req_path: Path, common_files: Path, repo_root: Path):
             {
                 "request_id": req_id,
                 "status": "DONE",
+                "symbol": metrics["symbol"],
+                "symbol_token": metrics["symbol_token"],
+                "dir_file": f"Models/{metrics['dir_file']}",
+                "reg_file": f"Models/{metrics['reg_file']}",
                 "dir_sha256": metrics["dir_sha256"],
                 "reg_sha256": metrics["reg_sha256"],
                 "dir_acc": round(metrics["dir_acc"], 6),

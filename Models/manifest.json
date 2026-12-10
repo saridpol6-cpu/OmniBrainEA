@@ -189,7 +189,7 @@
     "direction": {
       "file": "Models/ob_maat_direction_v1.onnx",
       "version": "1.0.0",
-      "sha256": "3a00cbed5fd17c76bb9161a444c67c49352e0446eea2867197063ea68fa4f768",
+      "sha256": "f0297faf5f7446f859173012210a5605af6f26c5c66de3f9195578a295395acf",
       "required": true,
       "input_name": "features",
       "input_shape": [
@@ -212,7 +212,7 @@
     "regime": {
       "file": "Models/ob_maat_regime_v1.onnx",
       "version": "1.0.0",
-      "sha256": "2058982be332a16b64d8502f4864640dfd0839ef0285b883a25c4b00de6541e8",
+      "sha256": "cebe79a1eb1fde2e5063245d4d4fae1ae410efeab4d9bb5e90664935018a000e",
       "required": false,
       "input_name": "features",
       "input_shape": [

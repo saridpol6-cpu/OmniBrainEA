@@ -2,6 +2,15 @@
 //|                                                    Contracts.mqh |
 //|                         OB-MAAT (OmniBrain Multi-Asset Trader)   |
 //|                  Shared Enums, Structs, Constants & Invariants   |
+//|                                                                  |
+//| Version History:                                                 |
+//|   v1.3.0 (2026-12-10) - Per-asset/symbol ONNX model naming &     |
+//|                         fallback, auto-backup & version sync     |
+//|   v1.2.0 (2026-12-10) - Collapsible Dashboard, Adaptive Trailing |
+//|                         & Multi-Asset Profiles (BTC/XAU/IDX/FX)  |
+//|   v1.1.0 (2026-12-10) - Single-file .mq5 bundle & in-chart ONNX  |
+//|                         training + hot-reload                    |
+//|   v1.0.0 (2026-12-09) - Initial OB-MAAT institutional EA release |
 //+------------------------------------------------------------------+
 #ifndef __OB_MAAT_CONTRACTS_MQH__
 #define __OB_MAAT_CONTRACTS_MQH__
@@ -11,7 +20,7 @@
 //+------------------------------------------------------------------+
 #define OB_MAAT_NAME                "OMNIBRAIN AI | MULTI-ASSET ADAPTIVE TRADER"
 #define OB_MAAT_SHORT_NAME          "OB-MAAT"
-#define OB_MAAT_VERSION             "1.0.0"
+#define OB_MAAT_VERSION             "1.3.0"
 
 // Hard architectural invariants (cannot be overridden by AI or UI)
 #define OB_INVARIANT_SINGLE_SYMBOL  true

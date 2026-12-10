@@ -204,9 +204,12 @@ public:
       m_status_info.Reset();
 
       bool feat_ok = m_features.Init(tf);
-      bool dir_ok  = m_direction.Init("Models/ob_maat_direction_v1.onnx", "", "1.0.0", onnx_required);
-      bool reg_ok  = m_regime.Init("Models/ob_maat_regime_v1.onnx", "", "1.0.0", false);
-      bool rec_ok  = m_recovery.Init("Models/ob_maat_recovery_v1.onnx", "", "1.0.0", false);
+      string dir_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_direction", _Symbol);
+      string reg_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_regime", _Symbol);
+      string rec_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_recovery", _Symbol);
+      bool dir_ok  = m_direction.Init(dir_path, "", "1.0.0", onnx_required);
+      bool reg_ok  = m_regime.Init(reg_path, "", "1.0.0", false);
+      bool rec_ok  = m_recovery.Init(rec_path, "", "1.0.0", false);
 
       RefreshStatus();
       if(!feat_ok)
@@ -234,9 +237,12 @@ public:
    bool                ReloadModels(const string dir_sha256 = "", const string reg_sha256 = "")
    {
       m_last_bar_time = 0;
-      bool dir_ok = m_direction.Init("Models/ob_maat_direction_v1.onnx", dir_sha256, "1.0.0", m_onnx_required);
-      bool reg_ok = m_regime.Init("Models/ob_maat_regime_v1.onnx", reg_sha256, "1.0.0", false);
-      bool rec_ok = m_recovery.Init("Models/ob_maat_recovery_v1.onnx", "", "1.0.0", false);
+      string dir_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_direction", _Symbol);
+      string reg_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_regime", _Symbol);
+      string rec_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_recovery", _Symbol);
+      bool dir_ok = m_direction.Init(dir_path, dir_sha256, "1.0.0", m_onnx_required);
+      bool reg_ok = m_regime.Init(reg_path, reg_sha256, "1.0.0", false);
+      bool rec_ok = m_recovery.Init(rec_path, "", "1.0.0", false);
 
       RefreshStatus();
       if(m_onnx_required && !dir_ok)

@@ -18,6 +18,14 @@ from skl2onnx.common.data_types import FloatTensorType
 import onnxruntime as ort
 
 
+def sanitize_symbol_token(symbol: str) -> str:
+    if not symbol:
+        return "UNKNOWN"
+    forbidden = set('/\\:*?"<>| ')
+    cleaned = "".join("_" if (ch in forbidden or ord(ch) < 32) else ch for ch in symbol.strip())
+    return cleaned or "UNKNOWN"
+
+
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -246,18 +254,38 @@ def run_training(
     y_dir = y_dir[valid.values]
     y_reg = y_reg[valid.values]
 
-    dir_sha, dir_acc = train_and_evaluate(X24, y_dir, 3, "Direction", "probabilities", out_dir / "ob_maat_direction_v1.onnx")
-    reg_sha, reg_acc = train_and_evaluate(X24, y_reg, 5, "Regime", "regime_probs", out_dir / "ob_maat_regime_v1.onnx")
+    sym_token = sanitize_symbol_token(symbol)
+    dir_filename = f"ob_maat_direction_{sym_token}_v1.onnx"
+    reg_filename = f"ob_maat_regime_{sym_token}_v1.onnx"
+
+    dir_sha, dir_acc = train_and_evaluate(X24, y_dir, 3, f"Direction ({sym_token})", "probabilities", out_dir / dir_filename)
+    reg_sha, reg_acc = train_and_evaluate(X24, y_reg, 5, f"Regime ({sym_token})", "regime_probs", out_dir / reg_filename)
 
     if manifest_path.exists():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         manifest["models_present"] = True
-        manifest["models"]["direction"]["sha256"] = dir_sha
-        manifest["models"]["regime"]["sha256"] = reg_sha
+        symbol_models = manifest.setdefault("symbol_models", {})
+        symbol_models[sym_token] = {
+            "symbol": symbol,
+            "direction": {
+                "file": f"Models/{dir_filename}",
+                "version": "1.0.0",
+                "sha256": dir_sha,
+            },
+            "regime": {
+                "file": f"Models/{reg_filename}",
+                "version": "1.0.0",
+                "sha256": reg_sha,
+            },
+        }
         manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-        print(f"\nUpdated {manifest_path} with real ONNX SHA-256 checksums.")
+        print(f"\nUpdated {manifest_path} with per-symbol ({sym_token}) ONNX SHA-256 checksums.")
 
     return {
+        "symbol": symbol,
+        "symbol_token": sym_token,
+        "dir_file": dir_filename,
+        "reg_file": reg_filename,
         "dir_sha256": dir_sha,
         "reg_sha256": reg_sha,
         "dir_acc": dir_acc,

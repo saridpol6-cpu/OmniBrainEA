@@ -2,9 +2,18 @@
 //|                                               OmniBrain_MAAT.mq5 |
 //|                         OB-MAAT (OmniBrain Multi-Asset Trader)   |
 //|         Single-Symbol Institutional Multi-Asset Adaptive EA      |
+//|                                                                  |
+//| Version History:                                                 |
+//|   v1.3.0 (2026-12-10) - Per-asset/symbol ONNX model naming &     |
+//|                         fallback, auto-backup & version sync     |
+//|   v1.2.0 (2026-12-10) - Collapsible Dashboard, Adaptive Trailing |
+//|                         & Multi-Asset Profiles (BTC/XAU/IDX/FX)  |
+//|   v1.1.0 (2026-12-10) - Single-file .mq5 bundle & in-chart ONNX  |
+//|                         training + hot-reload                    |
+//|   v1.0.0 (2026-12-09) - Initial OB-MAAT institutional EA release |
 //+------------------------------------------------------------------+
 #property copyright "OB-MAAT"
-#property version   "1.00"
+#property version   "1.30"
 #property strict
 #property tester_file "Models\\ob_maat_direction_v1.onnx"
 #property tester_file "Models\\ob_maat_regime_v1.onnx"
@@ -13,6 +22,7 @@
 //--- Core & Diagnostics
 //+------------------------------------------------------------------+
 //| BUNDLED MODULES (35 headers in topological order)             |
+//| EA Version: v1.3.0 (#property version 1.30)                     |
 //+------------------------------------------------------------------+
 
 //=== BEGIN BUNDLED: Include/Core/Contracts.mqh ===
@@ -20,6 +30,15 @@
 //|                                                    Contracts.mqh |
 //|                         OB-MAAT (OmniBrain Multi-Asset Trader)   |
 //|                  Shared Enums, Structs, Constants & Invariants   |
+//|                                                                  |
+//| Version History:                                                 |
+//|   v1.3.0 (2026-12-10) - Per-asset/symbol ONNX model naming &     |
+//|                         fallback, auto-backup & version sync     |
+//|   v1.2.0 (2026-12-10) - Collapsible Dashboard, Adaptive Trailing |
+//|                         & Multi-Asset Profiles (BTC/XAU/IDX/FX)  |
+//|   v1.1.0 (2026-12-10) - Single-file .mq5 bundle & in-chart ONNX  |
+//|                         training + hot-reload                    |
+//|   v1.0.0 (2026-12-09) - Initial OB-MAAT institutional EA release |
 //+------------------------------------------------------------------+
 
 //+------------------------------------------------------------------+
@@ -27,7 +46,7 @@
 //+------------------------------------------------------------------+
 #define OB_MAAT_NAME                "OMNIBRAIN AI | MULTI-ASSET ADAPTIVE TRADER"
 #define OB_MAAT_SHORT_NAME          "OB-MAAT"
-#define OB_MAAT_VERSION             "1.0.0"
+#define OB_MAAT_VERSION             "1.3.0"
 
 // Hard architectural invariants (cannot be overridden by AI or UI)
 #define OB_INVARIANT_SINGLE_SYMBOL  true
@@ -2733,8 +2752,47 @@ public:
       return true;
    }
 
+   static string      SanitizeSymbolToken(const string symbol)
+   {
+      int len = StringLen(symbol);
+      if(len <= 0)
+         return "UNKNOWN";
+
+      string out = "";
+      for(int i = 0; i < len; i++)
+      {
+         ushort ch = StringGetCharacter(symbol, i);
+         if(ch < 32 || ch == '/' || ch == '\\' || ch == ':' || ch == '*' ||
+            ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|' || ch == ' ')
+            out += "_";
+         else
+            out += ShortToString(ch);
+      }
+      return (StringLen(out) > 0) ? out : "UNKNOWN";
+   }
+
+   static bool        ModelFileExists(const string rel_path)
+   {
+      if(StringLen(rel_path) == 0)
+         return false;
+      return (FileIsExist(rel_path, 0) || FileIsExist(rel_path, FILE_COMMON));
+   }
+
+   static string      ResolveSymbolModelPath(const string base_prefix, const string symbol, const string version_suffix = "_v1.onnx")
+   {
+      string sym_token = SanitizeSymbolToken(symbol);
+      if(StringLen(sym_token) > 0 && sym_token != "UNKNOWN")
+      {
+         string sym_path = base_prefix + "_" + sym_token + version_suffix;
+         if(ModelFileExists(sym_path))
+            return sym_path;
+      }
+      return base_prefix + version_suffix;
+   }
+
    ENUM_SYSTEM_STATUS GetStatus() const          { return m_status; }
    string             GetModelVersion() const    { return m_spec.version; }
+   string             GetFilePath() const        { return m_spec.file_path; }
    string             GetComputedSHA256() const  { return m_computed_sha256; }
    double             GetLastInferenceMs() const { return m_last_inference_ms; }
    datetime           GetLastInferenceAt() const { return m_last_inference_at; }
@@ -3553,9 +3611,12 @@ public:
       m_status_info.Reset();
 
       bool feat_ok = m_features.Init(tf);
-      bool dir_ok  = m_direction.Init("Models/ob_maat_direction_v1.onnx", "", "1.0.0", onnx_required);
-      bool reg_ok  = m_regime.Init("Models/ob_maat_regime_v1.onnx", "", "1.0.0", false);
-      bool rec_ok  = m_recovery.Init("Models/ob_maat_recovery_v1.onnx", "", "1.0.0", false);
+      string dir_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_direction", _Symbol);
+      string reg_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_regime", _Symbol);
+      string rec_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_recovery", _Symbol);
+      bool dir_ok  = m_direction.Init(dir_path, "", "1.0.0", onnx_required);
+      bool reg_ok  = m_regime.Init(reg_path, "", "1.0.0", false);
+      bool rec_ok  = m_recovery.Init(rec_path, "", "1.0.0", false);
 
       RefreshStatus();
       if(!feat_ok)
@@ -3583,9 +3644,12 @@ public:
    bool                ReloadModels(const string dir_sha256 = "", const string reg_sha256 = "")
    {
       m_last_bar_time = 0;
-      bool dir_ok = m_direction.Init("Models/ob_maat_direction_v1.onnx", dir_sha256, "1.0.0", m_onnx_required);
-      bool reg_ok = m_regime.Init("Models/ob_maat_regime_v1.onnx", reg_sha256, "1.0.0", false);
-      bool rec_ok = m_recovery.Init("Models/ob_maat_recovery_v1.onnx", "", "1.0.0", false);
+      string dir_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_direction", _Symbol);
+      string reg_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_regime", _Symbol);
+      string rec_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_recovery", _Symbol);
+      bool dir_ok = m_direction.Init(dir_path, dir_sha256, "1.0.0", m_onnx_required);
+      bool reg_ok = m_regime.Init(reg_path, reg_sha256, "1.0.0", false);
+      bool rec_ok = m_recovery.Init(rec_path, "", "1.0.0", false);
 
       RefreshStatus();
       if(m_onnx_required && !dir_ok)
@@ -3693,10 +3757,31 @@ private:
    int               m_bars_m5;
    int               m_bars_h1;
    int               m_horizon;
+   string            m_dir_file;
+   string            m_reg_file;
    string            m_dir_sha256;
    string            m_reg_sha256;
    double            m_dir_acc;
    double            m_reg_acc;
+
+   //--- Sanitize symbol name into a safe filename token
+   string            SanitizeSymbolToken(const string symbol) const
+   {
+      int len = StringLen(symbol);
+      if(len <= 0)
+         return "UNKNOWN";
+      string out = "";
+      for(int i = 0; i < len; i++)
+      {
+         ushort ch = StringGetCharacter(symbol, i);
+         if(ch < 32 || ch == '/' || ch == '\\' || ch == ':' || ch == '*' ||
+            ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|' || ch == ' ')
+            out += "_";
+         else
+            out += ShortToString(ch);
+      }
+      return (StringLen(out) > 0) ? out : "UNKNOWN";
+   }
 
    //--- Minimal JSON string value extractor (flat key-value JSON)
    string            ExtractJsonString(const string json, const string key) const
@@ -3805,10 +3890,12 @@ private:
       if(point <= 0.0)
          point = 0.00001;
 
+      string sym_token = SanitizeSymbolToken(_Symbol);
       string json = StringFormat(
          "{\n"
          "  \"request_id\": %I64d,\n"
          "  \"symbol\": \"%s\",\n"
+         "  \"symbol_token\": \"%s\",\n"
          "  \"point\": %.10g,\n"
          "  \"bars_m5\": %d,\n"
          "  \"bars_h1\": %d,\n"
@@ -3819,6 +3906,7 @@ private:
          "}\n",
          req_id,
          _Symbol,
+         sym_token,
          point,
          m5_count,
          h1_count,
@@ -3843,6 +3931,8 @@ public:
       m_bars_m5           = 20000;
       m_bars_h1           = 2500;
       m_horizon           = 6;
+      m_dir_file          = "";
+      m_reg_file          = "";
       m_dir_sha256        = "";
       m_reg_sha256        = "";
       m_dir_acc           = 0.0;
@@ -3960,6 +4050,8 @@ public:
       }
       if(st == "DONE")
       {
+         m_dir_file    = ExtractJsonString(json, "dir_file");
+         m_reg_file    = ExtractJsonString(json, "reg_file");
          m_dir_sha256  = ExtractJsonString(json, "dir_sha256");
          m_reg_sha256  = ExtractJsonString(json, "reg_sha256");
          string d_acc  = ExtractJsonToken(json, "dir_acc");
@@ -3988,6 +4080,8 @@ public:
    ENUM_TRAIN_STATUS GetStatus() const      { return m_status; }
    string            GetStatusText() const  { return m_status_text; }
    string            GetLastError() const   { return m_last_error; }
+   string            GetDirFile() const     { return m_dir_file; }
+   string            GetRegFile() const     { return m_reg_file; }
    string            GetDirSHA256() const   { return m_dir_sha256; }
    string            GetRegSHA256() const   { return m_reg_sha256; }
    double            GetDirAccuracy() const { return m_dir_acc; }
@@ -10706,7 +10800,6 @@ public:
    }
 };
 //=== END BUNDLED: Include/Interface/Dashboard.mqh ===
-
 
 //--- AI / ONNX (Local Only, Advisory)
 

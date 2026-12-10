@@ -19,6 +19,7 @@ Expert Advisor (EA) สำหรับ **MetaTrader 5 (MQL5)** ที่ออ�
 OmniBrain_MAAT/
 ├── OmniBrain_MAAT.mq5          # ไฟล์หลัก EA แบบรวมไฟล์เดียว (Self-contained, ไม่ต้องใช้ Include/ ตอนติดตั้ง)
 ├── OmniBrain_MAAT.ex5          # ไฟล์คอมไพล์พร้อมใช้งาน (0 errors, 0 warnings)
+├── Backups/                    # สำรองไฟล์ .mq5 / .ex5 เวอร์ชันก่อนหน้าอัตโนมัติ (เช่น v1.2.0)
 ├── Config/
 │   └── default_inputs.set      # ค่าพารามิเตอร์เริ่มต้นสำหรับ Strategy Tester / Chart
 ├── Include/                    # ซอร์สโค้ดแบบแยกโมดูล (ใช้พัฒนาต่อและรัน Tests/)
@@ -31,9 +32,10 @@ OmniBrain_MAAT/
 │   ├── Interface/              # Dashboard (Dark Quant Terminal UI ย่อ/ขยายได้ทีละส่วน)
 │   └── Diagnostics/            # Logger (Ring Buffer + File Log), Performance Monitor
 ├── Models/
-│   ├── manifest.json           # Schema v1.0.0 + SHA-256 checksums
+│   ├── manifest.json           # Schema v1.0.0 + SHA-256 checksums (รองรับ symbol_models)
 │   ├── ob_maat_direction_v1.onnx
-│   └── ob_maat_regime_v1.onnx
+│   ├── ob_maat_regime_v1.onnx
+│   └── ob_maat_*_<SYMBOL>_v1.onnx  # โมเดลเฉพาะสัญลักษณ์ (โหลดก่อนอัตโนมัติ, fallback เป็น *_v1.onnx)
 ├── Training/
 │   ├── train_onnx.py           # สคริปต์เทรน ONNX (รองรับทั้ง MT5 และ --from-csv)
 │   ├── train_watcher.py        # Watcher รับคำสั่งเทรนจากปุ่ม TRAIN MODEL บน Dashboard
@@ -87,7 +89,7 @@ cd OmniBrainEA
 python Training\bundle_mq5.py
 Start-Process -FilePath "C:\Program Files\MetaTrader 5 EXNESS\MetaEditor64.exe" -ArgumentList '/compile:"<PATH_TO_REPO>\OmniBrain_MAAT.mq5"','/log' -Wait
 ```
-> หมายเหตุ: หากแก้ไขไฟล์ `.mqh` ใน `Include/` ต้องรัน `python Training\bundle_mq5.py` เพื่ออัปเดต `OmniBrain_MAAT.mq5` แล้วคอมไพล์ใหม่ทุกครั้งเพื่อให้ `.ex5` อัปเดต
+> หมายเหตุ: หากแก้ไขไฟล์ `.mqh` ใน `Include/` ต้องรัน `python Training\bundle_mq5.py` เพื่ออัปเดต `OmniBrain_MAAT.mq5` (สคริปต์จะสำรองเวอร์ชันเดิมลง `Backups/` และซิงค์ `OB_MAAT_VERSION` / `#property version` ให้อัตโนมัติ) แล้วคอมไพล์ใหม่ทุกครั้งเพื่อให้ `.ex5` อัปเดต
 
 ### 3. เทรนโมเดล ONNX ใหม่ผ่านปุ่ม `TRAIN MODEL` บน Dashboard หรือ CLI (Python 3.11 64-bit)
 ```powershell
@@ -100,7 +102,7 @@ python Training\train_watcher.py
 # วิธีที่ 2: เทรนตรงผ่าน CLI จากข้อมูล MT5
 python Training\train_onnx.py --symbol XAUUSDm --point 0.001 --bars 20000
 ```
-สคริปต์จะใช้ข้อมูล `M5` + `H1` แบ่ง Train/Val/Test ตามลำดับเวลา (`60% / 20% / 20%`), ตรวจสอบด้วย `onnxruntime`, บันทึก `.onnx` ลง `Models/` (และ `Common\Files\Models\`) พร้อมอัปเดต `sha256` ใน `Models/manifest.json` ให้อัตโนมัติ
+สคริปต์จะใช้ข้อมูล `M5` + `H1` แบ่ง Train/Val/Test ตามลำดับเวลา (`60% / 20% / 20%`), ตรวจสอบด้วย `onnxruntime`, บันทึกไฟล์แยกตามสัญลักษณ์ `ob_maat_direction_<SYMBOL>_v1.onnx` และ `ob_maat_regime_<SYMBOL>_v1.onnx` ลง `Models/` (และ `Common\Files\Models\`) พร้อมอัปเดต `sha256` ใน `Models/manifest.json` ให้อัตโนมัติ (เมื่อ EA รันบนกราฟใด จะโหลดโมเดลเฉพาะสัญลักษณ์นั้นก่อน และ fallback ไปยัง `*_v1.onnx` หากยังไม่มี)
 
 ---
 
@@ -117,3 +119,4 @@ python Training\train_onnx.py --symbol XAUUSDm --point 0.001 --bars 20000
 | **v1.0.4** (2026-12-10) | จัดทำ `.gitignore`, `README.md` ภาษาไทย, `CHANGELOG.md` และอัปโหลดขึ้น GitHub สำหรับพัฒนาต่อข้ามเครื่อง |
 | **v1.1.0** (2026-12-10) | รวมระบบเป็น `OmniBrain_MAAT.mq5` ไฟล์เดียว (`Training/bundle_mq5.py`), เพิ่มปุ่ม `TRAIN MODEL` + `train_watcher.py` + Hot-Reload ONNX และปรับปรุงความเร็ว Backtest โดยคง Logic เดิม 100% |
 | **v1.2.0** (2026-12-10) | ปรับ Dashboard ให้ย่อ/ขยายได้ทีละส่วน, แก้ป้ายสถานะการเทรนให้ชัดเจน, เพิ่ม Auto-Adaptive Trailing Start/Stop ใน `Exit.mqh` และขยาย Asset Profile สำหรับ `BTC`, `XAU`, `US30`, `Energy` และ `FX` |
+| **v1.3.0** (2026-12-10) | รองรับโมเดล ONNX แยกตามสัญลักษณ์ (`ob_maat_*_<SYMBOL>_v1.onnx` พร้อม fallback เป็น `*_v1.onnx`), อัปเกรดเวอร์ชัน EA เป็น `v1.3.0` (`#property version "1.30"`), เพิ่ม Version History ใน MQL5 header และระบบ Auto-Backup ลง `Backups/` ใน `bundle_mq5.py` |

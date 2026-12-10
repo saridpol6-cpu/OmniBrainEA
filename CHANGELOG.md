@@ -3,10 +3,10 @@
 ## [1.5.0] - 2026-12-10
 ### Added
 - **Probability Calibration (Temperature Scaling)** (`Training/train_onnx.py`, `Include/AI/Direction.mqh`, `Include/AI/ONNX.mqh`, `Models/calibration.json`):
-  - `fit_temperature()` หา temperature ที่ลด LogLoss บน validation split (grid 0.20–4.00) แล้วบันทึกเป็น `Models/calibration_<SYMBOL>.json` (คีย์ `direction_temperature` / `regime_temperature`) พร้อมสำเนาไป `Common\Files\Models\`
+  - `fit_temperature()` หา temperature ที่ลด LogLoss บน validation split (grid 0.20–4.00) แล้วบันทึกเป็น `Models/calibration_<SYMBOL>.json` (คีย์ `direction_temperature` ซึ่งเป็นคีย์เดียวที่ EA อ่าน) พร้อมสำเนาไป `Common\Files\Models\` — ค่า temperature ของ regime และตัวเลข Brier/ECE เก็บใน `manifest.json`
   - EA อ่านไฟล์นี้ตอน `Init()` / `ReloadModels()` ผ่าน `CONNXModelRunner::ResolveCalibrationTemperature()` (หาไฟล์เฉพาะสัญลักษณ์ก่อน แล้ว fallback `Models/calibration.json`) และปรับความนุ่ม/คมของ probability ด้วย `CAIDirectionAdapter::Calibrate()` — ถ้าไม่มีไฟล์จะใช้ค่า `1.0` (พฤติกรรมเดิม)
 - **Decisive-AI Gate (Confidence / Edge Margin)** (`Include/Core/Contracts.mqh`, `Include/AI/Direction.mqh`, `Include/AI/Recovery.mqh`, `Include/Strategy/Signal.mqh`):
-  - เพิ่ม `AIStatusInfo.prob_confidence`, `prob_margin`, `calibration_temp` และ getter `GetConfidence()` / `GetEdgeMargin()` / `IsDecisive()`
+  - เพิ่ม `AIStatusInfo.prob_margin`, `calibration_temp` และ getter `GetEdgeMargin()` / `GetTemperature()` (คำนวณ margin จากผลต่าง top-1 กับ top-2)
   - `CSignalCoordinator` ปรับ confidence จาก AI เฉพาะเมื่อ top-1 ห่าง top-2 อย่างน้อย `OB_AI_MIN_EDGE_MARGIN` (0.10) และใช้เกณฑ์ calibrated `OB_AI_AGREE_PROB_MIN` (0.40) / `OB_AI_OPPOSE_PROB_MIN` (0.55) — AI ที่ไม่ชัดเจนจะไม่มีผลต่อ confidence (Advisory invariant เดิมยังอยู่)
 - **Model Validation Report** (`Training/train_onnx.py`, `Training/train_watcher.py`):
   - เพิ่ม Test Brier score, Top-label ECE, Majority-class baseline accuracy และเทียบ accuracy กับ baseline (เตือนเมื่อแย่กว่า baseline)

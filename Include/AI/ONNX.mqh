@@ -365,16 +365,17 @@ public:
       return (StringLen(out) > 0) ? out : "UNKNOWN";
    }
 
+   static bool        IsJsonNumberChar(const ushort ch)
+   {
+      return ((ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == '+' || ch == 'e' || ch == 'E');
+   }
+
    // Minimal JSON number reader for Models/calibration*.json (no external parser needed)
    static bool        ReadJsonNumber(const string rel_path, const string key, double &out_value)
    {
       out_value = 0.0;
-      int common_flag = 0;
-      if(FileIsExist(rel_path, 0))
-         common_flag = 0;
-      else if(FileIsExist(rel_path, FILE_COMMON))
-         common_flag = FILE_COMMON;
-      else
+      const int common_flag = FileIsExist(rel_path, 0) ? 0 : FILE_COMMON;
+      if(!FileIsExist(rel_path, common_flag))
          return false;
 
       int fh = FileOpen(rel_path, FILE_READ | FILE_TXT | FILE_ANSI | common_flag);
@@ -395,26 +396,14 @@ public:
       if(colon < 0)
          return false;
 
-      int start = colon + 1;
       const int len = StringLen(txt);
-      while(start < len)
-      {
-         const ushort ch = StringGetCharacter(txt, start);
-         if(ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n')
-            start++;
-         else
-            break;
-      }
+      int start = colon + 1;
+      while(start < len && StringGetCharacter(txt, start) <= ' ') // skip whitespace
+         start++;
 
       int end = start;
-      while(end < len)
-      {
-         const ushort ch = StringGetCharacter(txt, end);
-         if((ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == '+' || ch == 'e' || ch == 'E')
-            end++;
-         else
-            break;
-      }
+      while(end < len && IsJsonNumberChar(StringGetCharacter(txt, end)))
+         end++;
 
       if(end <= start)
          return false;
@@ -432,13 +421,11 @@ public:
    {
       double value = 0.0;
       const string sym_token = SanitizeSymbolToken(symbol);
-      if(StringLen(sym_token) > 0 && sym_token != "UNKNOWN")
-      {
-         if(ReadJsonNumber("Models/calibration_" + sym_token + ".json", key, value))
-            return MathMax(OB_AI_CALIBRATION_MIN_T, MathMin(OB_AI_CALIBRATION_MAX_T, value));
-      }
+      if(StringLen(sym_token) > 0 && sym_token != "UNKNOWN"
+         && ReadJsonNumber("Models/calibration_" + sym_token + ".json", key, value))
+         return value; // Range clamp happens once in CAIDirectionAdapter::Init()
       if(ReadJsonNumber("Models/calibration.json", key, value))
-         return MathMax(OB_AI_CALIBRATION_MIN_T, MathMin(OB_AI_CALIBRATION_MAX_T, value));
+         return value;
       return 1.0; // No calibration available: raw probabilities
    }
 

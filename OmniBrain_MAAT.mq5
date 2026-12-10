@@ -556,7 +556,6 @@ struct AIStatusInfo
    double                  prob_buy;
    double                  prob_sell;
    double                  prob_hold;
-   double                  prob_confidence;   // Top-1 calibrated probability
    double                  prob_margin;       // Top-1 minus Top-2 calibrated probability
    double                  calibration_temp;  // Temperature used for calibration (1.0 = raw)
    ENUM_REGIME_TYPE        ai_regime;
@@ -573,7 +572,6 @@ struct AIStatusInfo
       prob_buy          = 0.0;
       prob_sell         = 0.0;
       prob_hold         = 0.0;
-      prob_confidence   = 0.0;
       prob_margin       = 0.0;
       calibration_temp  = 1.0;
       ai_regime         = REGIME_UNKNOWN;
@@ -3193,16 +3191,17 @@ public:
       return (StringLen(out) > 0) ? out : "UNKNOWN";
    }
 
+   static bool        IsJsonNumberChar(const ushort ch)
+   {
+      return ((ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == '+' || ch == 'e' || ch == 'E');
+   }
+
    // Minimal JSON number reader for Models/calibration*.json (no external parser needed)
    static bool        ReadJsonNumber(const string rel_path, const string key, double &out_value)
    {
       out_value = 0.0;
-      int common_flag = 0;
-      if(FileIsExist(rel_path, 0))
-         common_flag = 0;
-      else if(FileIsExist(rel_path, FILE_COMMON))
-         common_flag = FILE_COMMON;
-      else
+      const int common_flag = FileIsExist(rel_path, 0) ? 0 : FILE_COMMON;
+      if(!FileIsExist(rel_path, common_flag))
          return false;
 
       int fh = FileOpen(rel_path, FILE_READ | FILE_TXT | FILE_ANSI | common_flag);
@@ -3223,26 +3222,14 @@ public:
       if(colon < 0)
          return false;
 
-      int start = colon + 1;
       const int len = StringLen(txt);
-      while(start < len)
-      {
-         const ushort ch = StringGetCharacter(txt, start);
-         if(ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n')
-            start++;
-         else
-            break;
-      }
+      int start = colon + 1;
+      while(start < len && StringGetCharacter(txt, start) <= ' ') // skip whitespace
+         start++;
 
       int end = start;
-      while(end < len)
-      {
-         const ushort ch = StringGetCharacter(txt, end);
-         if((ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == '+' || ch == 'e' || ch == 'E')
-            end++;
-         else
-            break;
-      }
+      while(end < len && IsJsonNumberChar(StringGetCharacter(txt, end)))
+         end++;
 
       if(end <= start)
          return false;
@@ -3260,13 +3247,11 @@ public:
    {
       double value = 0.0;
       const string sym_token = SanitizeSymbolToken(symbol);
-      if(StringLen(sym_token) > 0 && sym_token != "UNKNOWN")
-      {
-         if(ReadJsonNumber("Models/calibration_" + sym_token + ".json", key, value))
-            return MathMax(OB_AI_CALIBRATION_MIN_T, MathMin(OB_AI_CALIBRATION_MAX_T, value));
-      }
+      if(StringLen(sym_token) > 0 && sym_token != "UNKNOWN"
+         && ReadJsonNumber("Models/calibration_" + sym_token + ".json", key, value))
+         return value; // Range clamp happens once in CAIDirectionAdapter::Init()
       if(ReadJsonNumber("Models/calibration.json", key, value))
-         return MathMax(OB_AI_CALIBRATION_MIN_T, MathMin(OB_AI_CALIBRATION_MAX_T, value));
+         return value;
       return 1.0; // No calibration available: raw probabilities
    }
 
@@ -3629,16 +3614,26 @@ private:
    double           m_prob_buy;
    double           m_prob_sell;
    double           m_prob_hold;
-   double           m_prob_confidence;
    double           m_prob_margin;
    double           m_temperature;
    string           m_direction_label;
    string           m_last_error;
 
-   // Temperature (power) calibration: softens or sharpens raw probabilities
+   void             ClearResult()
+   {
+      m_last_bar_time   = 0;
+      m_prob_buy        = 0.0;
+      m_prob_sell       = 0.0;
+      m_prob_hold       = 0.0;
+      m_prob_margin     = 0.0;
+      m_direction_label = "HOLD";
+      m_last_error      = "";
+   }
+
+   // Temperature (power) calibration: T>1 softens, T<1 sharpens the probabilities
    void             Calibrate(double &p_buy, double &p_sell, double &p_hold) const
    {
-      if(MathAbs(m_temperature - 1.0) < 1e-9 || m_temperature <= 0.0)
+      if(m_temperature == 1.0)
          return; // Raw probabilities (identical to v1.4.0 behaviour)
 
       const double inv_t = 1.0 / m_temperature;
@@ -3647,21 +3642,18 @@ private:
       const double e_hold = MathPow(MathMax(p_hold, 1e-12), inv_t);
       const double e_sum  = e_buy + e_sell + e_hold;
 
-      if(!MathIsValidNumber(e_sum) || e_sum <= 1e-12)
-         return; // Keep raw probabilities when calibration degenerates
-
       p_buy  = e_buy / e_sum;
       p_sell = e_sell / e_sum;
       p_hold = e_hold / e_sum;
    }
 
-   void             UpdateConfidence()
+   // Gap between the top-1 and the top-2 probability (0..1)
+   void             UpdateMargin()
    {
-      const double top1   = MathMax(m_prob_buy, m_prob_sell);
-      const double p_top  = MathMax(top1, m_prob_hold);
-      const double second = MathMin(MathMax(m_prob_buy, m_prob_sell), m_prob_hold);
-      m_prob_confidence   = p_top;
-      m_prob_margin       = MathMax(0.0, p_top - second);
+      const double hi  = MathMax(m_prob_buy, MathMax(m_prob_sell, m_prob_hold));
+      const double lo  = MathMin(m_prob_buy, MathMin(m_prob_sell, m_prob_hold));
+      const double mid = m_prob_buy + m_prob_sell + m_prob_hold - hi - lo;
+      m_prob_margin = MathMax(0.0, hi - mid);
    }
 
    bool             ValidateAndNormalizeProbs(const float &raw[], double &p_buy, double &p_sell, double &p_hold)
@@ -3697,15 +3689,8 @@ private:
 public:
                     CAIDirectionAdapter()
    {
-      m_last_bar_time   = 0;
-      m_prob_buy        = 0.0;
-      m_prob_sell       = 0.0;
-      m_prob_hold       = 0.0;
-      m_prob_confidence = 0.0;
-      m_prob_margin     = 0.0;
-      m_temperature     = 1.0;
-      m_direction_label = "HOLD";
-      m_last_error      = "";
+      ClearResult();
+      m_temperature = 1.0;
    }
 
                    ~CAIDirectionAdapter()
@@ -3731,15 +3716,9 @@ public:
       spec.output_dim      = 3;
       spec.required        = required;
 
-      m_last_bar_time   = 0;
-      m_prob_buy        = 0.0;
-      m_prob_sell       = 0.0;
-      m_prob_hold       = 0.0;
-      m_prob_confidence = 0.0;
-      m_prob_margin     = 0.0;
-      m_direction_label = "HOLD";
-      m_temperature     = 1.0;
-      if(MathIsValidNumber(temperature) && temperature > 0.0)
+      ClearResult();
+      m_temperature = 1.0;
+      if(temperature > 0.0)
          m_temperature = MathMax(OB_AI_CALIBRATION_MIN_T, MathMin(OB_AI_CALIBRATION_MAX_T, temperature));
 
       bool ok = m_runner.Init(spec);
@@ -3780,7 +3759,7 @@ public:
       m_prob_buy  = pb;
       m_prob_sell = ps;
       m_prob_hold = ph;
-      UpdateConfidence();
+      UpdateMargin();
 
       if(m_prob_buy > m_prob_sell && m_prob_buy > m_prob_hold)
          m_direction_label = "BUY";
@@ -3800,16 +3779,9 @@ public:
    string             GetDirectionLabel() const  { return m_direction_label; }
    double             GetProbBuy() const         { return m_prob_buy; }
    double             GetProbSell() const        { return m_prob_sell; }
-      double             GetProbHold() const         { return m_prob_hold; }
-   double             GetConfidence() const       { return m_prob_confidence; }
-   double             GetEdgeMargin() const       { return m_prob_margin; }
-   double             GetTemperature() const      { return m_temperature; }
-
-   // True only when the calibrated direction call is decisive enough to advise
-   bool               IsDecisive(const double min_margin = OB_AI_MIN_EDGE_MARGIN) const
-   {
-      return (m_runner.IsActive() && m_prob_margin >= min_margin);
-   }
+   double             GetProbHold() const        { return m_prob_hold; }
+   double             GetEdgeMargin() const      { return m_prob_margin; }
+   double             GetTemperature() const     { return m_temperature; }
    double             GetLastInferenceMs() const { return m_runner.GetLastInferenceMs(); }
    datetime           GetLastInferenceAt() const { return m_runner.GetLastInferenceAt(); }
    string             GetLastErrorText() const   { return (StringLen(m_last_error) > 0) ? m_last_error : m_runner.GetLastErrorText(); }
@@ -4267,7 +4239,6 @@ public:
       m_status_info.prob_buy          = m_direction.GetProbBuy();
       m_status_info.prob_sell         = m_direction.GetProbSell();
       m_status_info.prob_hold         = m_direction.GetProbHold();
-      m_status_info.prob_confidence   = m_direction.GetConfidence();
       m_status_info.prob_margin       = m_direction.GetEdgeMargin();
       m_status_info.calibration_temp  = m_direction.GetTemperature();
       m_status_info.ai_regime         = m_regime.GetRegime();
@@ -6510,23 +6481,17 @@ public:
       // Advisory AI adjustment (never overrides hard blocks or RiskGate).
       // Uses calibrated probabilities and only acts when the AI call is decisive
       // (top-1 vs top-2 gap >= OB_AI_MIN_EDGE_MARGIN); ambiguous AI output is ignored.
-      const double ai_margin = MathMax(0.0, ai.prob_margin);
-      if(ai.status == STATUS_ACTIVE && ai_margin >= OB_AI_MIN_EDGE_MARGIN)
+      const bool has_direction = (chosen.direction == DIR_BUY || chosen.direction == DIR_SELL);
+      if(ai.status == STATUS_ACTIVE && has_direction && ai.prob_margin >= OB_AI_MIN_EDGE_MARGIN)
       {
-         if(chosen.direction == DIR_BUY)
-         {
-            if(ai.prob_buy >= OB_AI_AGREE_PROB_MIN && ai.prob_buy > ai.prob_sell)
-               conf += MathMin(8.0, (ai.prob_buy - OB_AI_AGREE_PROB_MIN) * 20.0);
-            else if(ai.prob_sell >= OB_AI_OPPOSE_PROB_MIN && ai.prob_sell > ai.prob_buy)
-               conf -= 10.0;
-         }
-         else if(chosen.direction == DIR_SELL)
-         {
-            if(ai.prob_sell >= OB_AI_AGREE_PROB_MIN && ai.prob_sell > ai.prob_buy)
-               conf += MathMin(8.0, (ai.prob_sell - OB_AI_AGREE_PROB_MIN) * 20.0);
-            else if(ai.prob_buy >= OB_AI_OPPOSE_PROB_MIN && ai.prob_buy > ai.prob_sell)
-               conf -= 10.0;
-         }
+         const bool buy_setup   = (chosen.direction == DIR_BUY);
+         const double ai_agree  = buy_setup ? ai.prob_buy  : ai.prob_sell;
+         const double ai_oppose = buy_setup ? ai.prob_sell : ai.prob_buy;
+
+         if(ai_agree >= OB_AI_AGREE_PROB_MIN && ai_agree > ai_oppose)
+            conf += MathMin(8.0, (ai_agree - OB_AI_AGREE_PROB_MIN) * 20.0);
+         else if(ai_oppose >= OB_AI_OPPOSE_PROB_MIN && ai_oppose > ai_agree)
+            conf -= 10.0;
       }
 
       conf = MathMax(0.0, MathMin(100.0, conf));

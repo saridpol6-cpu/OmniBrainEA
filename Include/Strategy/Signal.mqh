@@ -217,23 +217,17 @@ public:
       // Advisory AI adjustment (never overrides hard blocks or RiskGate).
       // Uses calibrated probabilities and only acts when the AI call is decisive
       // (top-1 vs top-2 gap >= OB_AI_MIN_EDGE_MARGIN); ambiguous AI output is ignored.
-      const double ai_margin = MathMax(0.0, ai.prob_margin);
-      if(ai.status == STATUS_ACTIVE && ai_margin >= OB_AI_MIN_EDGE_MARGIN)
+      const bool has_direction = (chosen.direction == DIR_BUY || chosen.direction == DIR_SELL);
+      if(ai.status == STATUS_ACTIVE && has_direction && ai.prob_margin >= OB_AI_MIN_EDGE_MARGIN)
       {
-         if(chosen.direction == DIR_BUY)
-         {
-            if(ai.prob_buy >= OB_AI_AGREE_PROB_MIN && ai.prob_buy > ai.prob_sell)
-               conf += MathMin(8.0, (ai.prob_buy - OB_AI_AGREE_PROB_MIN) * 20.0);
-            else if(ai.prob_sell >= OB_AI_OPPOSE_PROB_MIN && ai.prob_sell > ai.prob_buy)
-               conf -= 10.0;
-         }
-         else if(chosen.direction == DIR_SELL)
-         {
-            if(ai.prob_sell >= OB_AI_AGREE_PROB_MIN && ai.prob_sell > ai.prob_buy)
-               conf += MathMin(8.0, (ai.prob_sell - OB_AI_AGREE_PROB_MIN) * 20.0);
-            else if(ai.prob_buy >= OB_AI_OPPOSE_PROB_MIN && ai.prob_buy > ai.prob_sell)
-               conf -= 10.0;
-         }
+         const bool buy_setup   = (chosen.direction == DIR_BUY);
+         const double ai_agree  = buy_setup ? ai.prob_buy  : ai.prob_sell;
+         const double ai_oppose = buy_setup ? ai.prob_sell : ai.prob_buy;
+
+         if(ai_agree >= OB_AI_AGREE_PROB_MIN && ai_agree > ai_oppose)
+            conf += MathMin(8.0, (ai_agree - OB_AI_AGREE_PROB_MIN) * 20.0);
+         else if(ai_oppose >= OB_AI_OPPOSE_PROB_MIN && ai_oppose > ai_agree)
+            conf -= 10.0;
       }
 
       conf = MathMax(0.0, MathMin(100.0, conf));

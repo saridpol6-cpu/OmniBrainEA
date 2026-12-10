@@ -308,7 +308,6 @@ public:
       m_status_info.prob_buy          = m_direction.GetProbBuy();
       m_status_info.prob_sell         = m_direction.GetProbSell();
       m_status_info.prob_hold         = m_direction.GetProbHold();
-      m_status_info.prob_confidence   = m_direction.GetConfidence();
       m_status_info.prob_margin       = m_direction.GetEdgeMargin();
       m_status_info.calibration_temp  = m_direction.GetTemperature();
       m_status_info.ai_regime         = m_regime.GetRegime();

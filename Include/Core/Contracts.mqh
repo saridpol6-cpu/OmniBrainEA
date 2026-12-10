@@ -523,7 +523,6 @@ struct AIStatusInfo
    double                  prob_buy;
    double                  prob_sell;
    double                  prob_hold;
-   double                  prob_confidence;   // Top-1 calibrated probability
    double                  prob_margin;       // Top-1 minus Top-2 calibrated probability
    double                  calibration_temp;  // Temperature used for calibration (1.0 = raw)
    ENUM_REGIME_TYPE        ai_regime;
@@ -540,7 +539,6 @@ struct AIStatusInfo
       prob_buy          = 0.0;
       prob_sell         = 0.0;
       prob_hold         = 0.0;
-      prob_confidence   = 0.0;
       prob_margin       = 0.0;
       calibration_temp  = 1.0;
       ai_regime         = REGIME_UNKNOWN;

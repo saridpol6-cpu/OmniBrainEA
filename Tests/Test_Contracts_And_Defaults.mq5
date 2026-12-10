@@ -68,7 +68,6 @@ void OnStart()
    AssertTrue(ai.status == STATUS_NOT_AVAILABLE,   "Default AI status == STATUS_NOT_AVAILABLE");
    AssertTrue(ai.status != STATUS_ACTIVE,          "Default AI status != STATUS_ACTIVE");
    AssertEqualDouble(ai.prob_margin, 0.0, 1e-9,    "Default AI prob_margin == 0.0 (Ambiguous)");
-   AssertEqualDouble(ai.prob_confidence, 0.0, 1e-9,"Default AI prob_confidence == 0.0");
    AssertEqualDouble(ai.calibration_temp, 1.0, 1e-9,"Default AI calibration_temp == 1.0 (Raw)");
    AssertTrue(OB_AI_MIN_EDGE_MARGIN > 0.0 && OB_AI_MIN_EDGE_MARGIN < 0.50,
               "AI gate: OB_AI_MIN_EDGE_MARGIN is a sane fraction");

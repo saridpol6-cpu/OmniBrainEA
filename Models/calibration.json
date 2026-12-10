@@ -2,6 +2,5 @@
   "schema": "1.0.0",
   "system": "OB-MAAT",
   "note": "Default (identity) calibration for generic models. train_onnx.py writes per-symbol files Models/calibration_<SYMBOL>.json, which the EA loads first.",
-  "direction_temperature": 1.0,
-  "regime_temperature": 1.0
+  "direction_temperature": 1.0
 }

@@ -116,16 +116,18 @@ def copy_models_to_dir(src_dir: Path, dst_dir: Path, filenames: list[str]) -> li
     return copied
 
 
-def write_calibration_file(out_dir: Path, symbol: str, temperatures: dict[str, float], metrics: dict[str, dict]) -> Path:
-    """Write Models/calibration_<SYMBOL>.json read by the EA at init/hot-reload."""
+def write_calibration_file(out_dir: Path, symbol: str, direction_temperature: float) -> Path:
+    """Write Models/calibration_<SYMBOL>.json read by the EA at init/hot-reload.
+
+    Only the direction temperature is shipped: the EA calibrates the direction
+    head. Regime/Brier/ECE numbers stay in manifest.json instead.
+    """
     sym_token = sanitize_symbol_token(symbol)
     payload = {
         "schema": "1.0.0",
         "system": "OB-MAAT",
         "symbol": symbol,
-        "direction_temperature": round(float(temperatures["direction"]), 6),
-        "regime_temperature": round(float(temperatures["regime"]), 6),
-        "metrics": metrics,
+        "direction_temperature": round(float(direction_temperature), 6),
     }
     path = out_dir / f"calibration_{sym_token}.json"
     tmp = path.with_suffix(".json.tmp")
@@ -425,12 +427,7 @@ def run_training(
     reg_res = train_and_evaluate(X24, y_reg, 5, f"Regime ({sym_token})", "regime_probs", out_dir / reg_filename)
     dir_sha, dir_acc = dir_res["sha256"], dir_res["test_acc"]
     reg_sha, reg_acc = reg_res["sha256"], reg_res["test_acc"]
-    calibration_path = write_calibration_file(
-        out_dir,
-        symbol,
-        {"direction": dir_res["temperature"], "regime": reg_res["temperature"]},
-        {"direction": dir_res, "regime": reg_res},
-    )
+    calibration_path = write_calibration_file(out_dir, symbol, dir_res["temperature"])
     print(f"Wrote calibration file {calibration_path.name}")
 
     if manifest_path.exists():

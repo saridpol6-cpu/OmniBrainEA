@@ -15,6 +15,19 @@
 - **Dashboard AI Section** (`Include/Interface/Dashboard.mqh`): เพิ่มบรรทัด `S4_L4` แสดง `Edge: x.x% (DECISIVE/AMBIGUOUS) | Calib T: x.xx`
 - **Tester Sandbox** (`OmniBrain_MAAT.mq5`): เพิ่ม `#property tester_file "Models\\calibration.json"`
 
+### Changed
+- **Simplify the calibration patch (review pass)** (`Include/AI/{Direction,ONNX,Recovery}.mqh`, `Include/Strategy/Signal.mqh`, `Training/train_onnx.py`):
+  - `CONNXModelRunner::ResolveCalibrationTemperature()` คืนค่าจากไฟล์ตรง ๆ ไม่ clamp แล้ว และย้ายการ clamp ช่วง `OB_AI_CALIBRATION_MIN_T`–`OB_AI_CALIBRATION_MAX_T` ไปไว้ที่ `CAIDirectionAdapter::Init()` จุดเดียว
+  - รวมบล็อก AI ใน `CSignalCoordinator` เป็นบล็อกเดียวด้วย `ai_agree` / `ai_oppose` + margin gate (เดิมมีสองบล็อกซ้อนกัน) และรวม `ClearResult()` เป็นฟังก์ชันเดียว
+  - ลบโค้ดที่ไม่ได้ใช้: `prob_confidence()`, `GetConfidence()`, `IsDecisive()`
+  - `write_calibration_file()` เขียนเฉพาะคีย์ที่ EA อ่าน (`direction_temperature`) — ไม่มีตัวเลข metrics ในไฟล์นี้
+
+### Fixed
+- **Edge Margin Calculation** (`Include/AI/Direction.mqh`): `CAIDirectionAdapter::UpdateMargin()` เดิมใช้ `MathMin(MathMax(buy, sell), hold)` ทำให้ค่า margin ผิดเมื่อ HOLD เป็นคลาสที่ต่ำที่สุด (เช่น 0.50/0.40/0.10 ได้ 0.40 แทน 0.10) — เปลี่ยนเป็น `top-1 − top-2` ผ่านค่า `hi` / `lo` / `mid`
+
+### Docs
+- อัปเดต `README.md` (โครงสร้าง `Models/` มี `calibration*.json`, ช่วง clamp ของ T, สถานะ `.ex5`) และ `CHANGELOG.md`
+
 
 ## [1.4.0] - 2026-12-10
 ### Added

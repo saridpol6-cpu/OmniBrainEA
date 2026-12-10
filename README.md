@@ -18,8 +18,8 @@ Expert Advisor (EA) สำหรับ **MetaTrader 5 (MQL5)** ที่ออ�
 ```text
 OmniBrain_MAAT/
 ├── OmniBrain_MAAT.mq5          # ไฟล์หลัก EA แบบรวมไฟล์เดียว (Self-contained, ไม่ต้องใช้ Include/ ตอนติดตั้ง)
-├── OmniBrain_MAAT.ex5          # ไฟล์คอมไพล์พร้อมใช้งาน (0 errors, 0 warnings)
-├── Backups/                    # สำรองไฟล์ .mq5 / .ex5 เวอร์ชันก่อนหน้าอัตโนมัติ (เช่น v1.2.0)
+├── OmniBrain_MAAT.ex5          # ไบนารีที่คอมไพล์ล่าสุด (v1.4.0) — ต้องกด F7 ใหม่หลังแก้ .mqh เพื่อให้ตรงกับ v1.5.0
+├── Backups/                    # สำรองไฟล์ .mq5 / .ex5 เวอร์ชันก่อนหน้าอัตโนมัติ (เช่น v1.4.0, v1.5.0)
 ├── Config/
 │   └── default_inputs.set      # ค่าพารามิเตอร์เริ่มต้นสำหรับ Strategy Tester / Chart
 ├── Include/                    # ซอร์สโค้ดแบบแยกโมดูล (ใช้พัฒนาต่อและรัน Tests/)
@@ -35,7 +35,9 @@ OmniBrain_MAAT/
 │   ├── manifest.json           # Schema v1.0.0 + SHA-256 checksums (รองรับ symbol_models)
 │   ├── ob_maat_direction_v1.onnx
 │   ├── ob_maat_regime_v1.onnx
-│   └── ob_maat_*_<SYMBOL>_v1.onnx  # โมเดลเฉพาะสัญลักษณ์ (โหลดก่อนอัตโนมัติ, fallback เป็น *_v1.onnx)
+│   ├── ob_maat_*_<SYMBOL>_v1.onnx  # โมเดลเฉพาะสัญลักษณ์ (โหลดก่อนอัตโนมัติ, fallback เป็น *_v1.onnx)
+│   ├── calibration.json        # ค่า temperature กลาง (ตั้งต้น `direction_temperature: 1.0` = ไม่ปรับ)
+│   └── calibration_<SYMBOL>.json # ค่า temperature ต่อสัญลักษณ์จาก `train_onnx.py` (มาก่อนไฟล์กลาง)
 ├── Training/
 │   ├── train_onnx.py           # สคริปต์เทรน ONNX (รองรับทั้ง MT5 และ --from-csv)
 │   ├── train_watcher.py        # Watcher รับคำสั่งเทรนจากปุ่ม TRAIN MODEL บน Dashboard
@@ -61,7 +63,7 @@ OmniBrain_MAAT/
 5. หากต้องการคอมไพล์ใหม่: กด **F4** เปิด MetaEditor → เปิด `OmniBrain_MAAT.mq5` → กด **F7 (Compile)**
 
 ### ฟีเจอร์เด่นด้าน AI Quality (v1.5.0)
-- **Probability Calibration:** `train_onnx.py` หา temperature ที่ลด LogLoss บน validation set แล้วเขียน `Models/calibration_<SYMBOL>.json`; EA ปรับ probability ให้ตรงกับความมั่นใจจริงก่อนใช้งาน
+- **Probability Calibration:** `train_onnx.py` หา temperature ที่ลด LogLoss บน validation set (grid 0.20–4.00) แล้วเขียน `Models/calibration_<SYMBOL>.json` (มีคีย์ `direction_temperature` คีย์เดียว; ตัวเลข Brier/ECE/regime temperature อยู่ใน `manifest.json`); EA ปรับ probability ให้ตรงกับความมั่นใจจริงก่อนใช้งาน และ clamp T ให้อยู่ในช่วง `OB_AI_CALIBRATION_MIN_T`–`OB_AI_CALIBRATION_MAX_T` ที่ `CAIDirectionAdapter::Init()` จุดเดียว — ไม่มีไฟล์ = ใช้ `1.0` (พฤติกรรมเดิม)
 - **Decisive-AI Gate:** AI มีผลต่อ confidence เฉพาะเมื่อ top-1 probability ห่างจาก top-2 อย่างน้อย 10% (`OB_AI_MIN_EDGE_MARGIN`) — ลดสัญญาณหลอกจากโมเดลที่ไม่มั่นใจ
 - **Validation Report:** รายงาน Test Brier, Top-label ECE และ Majority-class baseline ใน console/`train_status.json`
 
@@ -120,7 +122,7 @@ python Training\train_onnx.py --symbol XAUUSDm --point 0.001 --bars 20000
 
 | เวอร์ชัน / วันที่ | สรุปการเปลี่ยนแปลง |
 | :--- | :--- |
-| **v1.5.0** (2026-12-10) | ปรับคุณภาพ AI/ONNX: Temperature Calibration (`Models/calibration_<SYMBOL>.json`), Decisive-AI Gate (Confidence/Edge Margin), Brier/ECE/Baseline Validation Report และ Balanced Class Weight |
+| **v1.5.0** (2026-12-10) | ปรับคุณภาพ AI/ONNX: Temperature Calibration (`Models/calibration_<SYMBOL>.json`), Decisive-AI Gate (Confidence/Edge Margin), Brier/ECE/Baseline Validation Report และ Balanced Class Weight; รอบรีวิว: clamp T ที่ `Init()` จุดเดียว, รวมบล็อก AI ใน `Signal.mqh`, แก้สูตร edge margin (top-1 − top-2) |
 | **v1.0.0** (2026-12-09) | พัฒนาสถาปัตยกรรม OB-MAAT ครบทุกโมดูล (`Core`, `AI`, `Strategy`, `Risk`, `Execution`, `Recovery`, `Interface`, `Diagnostics`), คอมไพล์ผ่าน `0 errors, 0 warnings`, สร้างชุดทดสอบ MQL5 4 สคริปต์ และ `Tests/QA_Report.md` |
 | **v1.0.1** (2026-12-09) | ปรับสเกล `ASSET_METALS` สำหรับทองคำ 3 ทศนิยม (`metal_scale = 6.0`, `max_atr_points = 48000.0`) แก้ปัญหา `SAFE MODE [ABNORMAL_VOL]` บน `XAUUSDm` |
 | **v1.0.2** (2026-12-09) | ปรับค่าเริ่มต้น `InpEntryTF` เป็น `PERIOD_M5` และเพิ่มสคริปต์เทรน ONNX จริง (`Training/train_onnx.py`) พร้อมเทรน `ob_maat_direction_v1.onnx` และ `ob_maat_regime_v1.onnx` จากข้อมูล `XAUUSDm` 20,000 แท่ง |

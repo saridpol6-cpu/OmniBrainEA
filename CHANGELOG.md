@@ -1,0 +1,85 @@
+# Changelog — OmniBrain AI Multi-Asset Adaptive Trader (OB-MAAT)
+
+## [1.4.0] - 2026-12-10
+### Added
+- **Asset Picker & Research-Backed Multi-Strategy Weights** (`Include/Core/Contracts.mqh`, `Include/Core/AssetProfile.mqh`, `Include/Strategy/{Signal,Trend,MeanReversion,Breakout,Structure}.mqh`, `OmniBrain_MAAT.mq5`):
+  - เพิ่ม `InpTargetAsset` (`ENUM_TARGET_ASSET`: `ASSET_PICK_AUTO`, `BTC`, `XAU`, `XAG`, `US30`, `USOIL`) พร้อมตารางพารามิเตอร์เฉพาะสินทรัพย์ (SL/TP ATR multipliers, `be_trigger_r`, `trail_start_r`, `trail_dist_atr_mult`, `min_expected_r`)
+  - เพิ่ม Strategy Weighting (`weight_trend`, `weight_mr`, `weight_breakout`, `weight_structure`) ข้ามกลยุทธ์ที่น้ำหนัก `<= 0.0`, คูณน้ำหนักคะแนนใน `CSignalCoordinator`, และบังคับ `expected_r >= max(1.8, profile.min_expected_r)` พร้อม `tp_dist_points >= 3.0 * spread_points`
+- **Auto Historical Spread & Deviation Modes** (`Include/Core/SymbolSpec.mqh`, `Include/Core/AssetProfile.mqh`, `OmniBrain_MAAT.mq5`):
+  - เพิ่ม `CSymbolSpec::ComputeHistoricalAverageSpread()` (ใช้ `CopySpread` พร้อม `CopyRates` fallback) และอินพุต `InpSpreadMode` / `InpDeviationMode` (`SPREAD_MODE_AUTO_HIST` / `SPREAD_MODE_MANUAL`) คำนวณ `max_spread_points` และ `max_slippage_points` / `recommended_deviation_points` อัตโนมัติ
+- **Training Period Presets, Auto-Python Launch & `\MQL5\Models\` Auto-Copy** (`Include/AI/ModelTrainer.mqh`, `Training/train_onnx.py`, `Training/train_watcher.py`, `OmniBrain_MAAT.mq5`):
+  - เพิ่ม `InpTrainPeriod` (`TRAIN_PERIOD_30D` / `90D` / `180D` / `365D` / `CUSTOM`), `InpTrainCustomM5Bars`, `InpPythonPath`, `InpTrainScriptPath`
+  - เพิ่มการเรียก Python อัตโนมัติผ่าน `ShellExecuteW` (`shell32.dll` เมื่ออนุญาต DLL และไม่อยู่ใน Tester) และรองรับ `--once` ใน `train_watcher.py`
+  - คัดลอกไฟล์ `.onnx` และ `manifest.json` ไปยัง repo `Models/`, `Common/Files/Models/`, `<TERMINAL_DATA_PATH>\MQL5\Models\` และ `<TERMINAL_DATA_PATH>\MQL5\Files\Models\` อัตโนมัติ
+- **Clean Chart Grid Off** (`OmniBrain_MAAT.mq5`):
+  - ปิดเส้นตารางกราฟ (`CHART_SHOW_GRID = false`) อัตโนมัติใน `OnInit()` (ยกเว้น non-visual Tester)
+
+## [1.3.0] - 2026-12-10
+### Added
+- **Per-Asset / Per-Symbol ONNX Model Naming & Fallback** (`Include/AI/ONNX.mqh`, `Include/AI/Recovery.mqh`, `Include/AI/ModelTrainer.mqh`, `Training/train_onnx.py`, `Training/train_watcher.py`):
+  - เพิ่ม `SanitizeSymbolToken()` แปลงชื่อ `_Symbol` ให้ปลอดภัยต่อชื่อไฟล์ (แทนที่ `/\:*?"<>| ` เป็น `_`)
+  - บันทึกไฟล์โมเดลแยกตามสัญลักษณ์เป็น `Models/ob_maat_direction_<SYMBOL>_v1.onnx` และ `Models/ob_maat_regime_<SYMBOL>_v1.onnx` (ทั้งใน `Models/` และ `Common/Files/Models/`) พร้อมอัปเดต `symbol_models` ใน `Models/manifest.json` และข้อมูลไฟล์ + SHA-256 ใน `train_status.json`
+  - `CAIManager::Init()` และ `CAIManager::ReloadModels()` ค้นหาไฟล์เฉพาะสัญลักษณ์ (`*_<SYMBOL>_v1.onnx`) ก่อน และ fallback ไปยัง `ob_maat_direction_v1.onnx` / `ob_maat_regime_v1.onnx` อัตโนมัติหากยังไม่มีไฟล์เฉพาะสัญลักษณ์
+- **EA Versioning, MQL5 Header History & Auto-Backup** (`Include/Core/Contracts.mqh`, `OmniBrain_MAAT.mq5`, `Training/bundle_mq5.py`, `Backups/`):
+  - อัปเกรดเวอร์ชันเป็น `1.3.0` (`OB_MAAT_VERSION "1.3.0"`, `#property version "1.30"`) พร้อมเพิ่ม Version History comments ในหัวไฟล์ `Contracts.mqh` และ `OmniBrain_MAAT.mq5`
+  - เพิ่มระบบ Auto-Archive ใน `Training/bundle_mq5.py` สำรองไฟล์ `.mq5` และ `.ex5` เวอร์ชันก่อนหน้าลง `Backups/` อัตโนมัติก่อนเขียนทับ (พร้อมสำรอง `Backups/OmniBrain_MAAT_v1.2.0.mq5` และ `.ex5`) และรองรับการ re-bundle จาก `Include/**/*.mqh`
+
+## [1.2.0] - 2026-12-10
+### Added
+- **Collapsible Dashboard Sections** (`Include/Interface/Dashboard.mqh`): เพิ่มปุ่ม `[-]` / `[+]` สำหรับย่อ/ขยายแต่ละส่วนแยกอิสระ (`MARKET`, `AI / ONNX`, `SIGNAL`, `POSITION / BASKET`, `RECOVERY`, `RISK & DRAWDOWN GATE`, `CONTROLS`) พร้อม `ReflowLayout()` ปรับตำแหน่ง Y อัตโนมัติไม่ให้ปุ่มด้านล่างถูกตัด
+- **Auto-Adaptive Trailing Start / Stop** (`Include/Execution/Exit.mqh`, `Include/Core/AssetProfile.mqh`): เพิ่ม `AdaptiveTrailingConfig` (`use_adaptive_trailing = true`) คำนวณระยะ Trailing Start (`max(trail_start_r * 1R, trail_start_atr_mult * ATR)`), Trailing Distance และ Trailing Step อัตโนมัติตามสินทรัพย์และ ATR พร้อมตรวจ `STOPLEVEL` / `FREEZELEVEL` และ `tick_size`
+- **Enhanced Multi-Asset Profiles** (`Include/Core/AssetProfile.mqh`): ขยาย `DetectAssetClass` และเพิ่ม `ComputeAssetPointScale` รองรับสเกลจุดและทศนิยมเฉพาะของ `BTC`/Crypto (2/1/0-digit, ขยายเพดาน spread clamp เป็น `100,000`), `XAU`/Metals, `US30`/`NAS100`/`SPX500`/`GER40`/Indices, `Energy` (`WTI`/`BRENT`/`NGAS`) และ `FX`
+
+### Fixed
+- **Training Button & Status Clarity** (`Include/Interface/Dashboard.mqh`, `Include/AI/ModelTrainer.mqh`): เปลี่ยนข้อความปุ่ม `TRAIN MODEL` ไม่ให้แสดง `READY (D:40%)` ที่อาจทำให้สับสนว่าค้างที่ 40% และแยกบรรทัดสถานะ `S9_TRN` (`Train: Done: DirAcc %.1f% | RegAcc %.1f%`) ออกมาแสดงผลชัดเจน
+
+## [1.1.0] - 2026-12-10
+### Added
+- **Single-File `.mq5` Bundle** (`OmniBrain_MAAT.mq5`, `Training/bundle_mq5.py`): รวมโมดูล `Include/**/*.mqh` ทั้ง 35 ไฟล์เข้าเป็น `OmniBrain_MAAT.mq5` ไฟล์เดียว (แยกเฉพาะโฟลเดอร์ `Models/`) เพื่อความสะดวกในการติดตั้งและคอมไพล์บน MT5
+- **Dashboard `TRAIN MODEL` & Hot-Reload System** (`Include/AI/ModelTrainer.mqh`, `Include/AI/ONNX.mqh`, `Include/AI/Recovery.mqh`, `Include/Interface/Dashboard.mqh`, `Training/train_watcher.py`): เพิ่มปุ่ม `TRAIN MODEL` และ `RELOAD AI` บน Dashboard ส่งออกแท่งเทียนปิดล่าสุด (`M5` / `H1`) ไปยัง `Common/Files/OB_MAAT/`, เทรนผ่าน `train_watcher.py` + `train_onnx.py --from-csv` (ปรับสูตร `ret_1` ให้ตรงกับ `Features.mqh`) และ Hot-Reload โมเดลเข้า EA อัตโนมัติ (บล็อกการทำงานใน Strategy Tester)
+
+### Changed
+- **Backtest Performance Optimization** (Logic เดิม 100%):
+  - แคชการคำนวณระดับ Closed-Bar ตาม `iTime(_Symbol, tf, 0)` ใน `Regime.mqh`, `MTF.mqh`, `Trend.mqh`, `MeanReversion.mqh`, `Breakout.mqh` และ `Structure.mqh`
+  - ข้าม `EventSetTimer(1)` ใน non-visual Tester, เพิ่ม `CDashboard::ShouldUpdate(force)` ลดการสร้าง `DashboardSnapshot` ทิ้ง, ลด `FileFlush()`/`LOG_INFO` ใน `Logger.mqh`
+  - รวมการดึง `SymbolInfoTick` เป็นครั้งเดียวต่อรอบ (`GetTickMetrics`), แคช `AssetProfile`, ให้ `Exit::ManageExits` คืนค่า `bool` เพื่อ `SyncServerState()` เฉพาะเมื่อมีการแก้ไขออเดอร์จริง และแคชค่า commission ต่อ `pos_id` ใน `Hedge.mqh`
+
+## [1.0.4] - 2026-12-10
+### Added
+- เพิ่ม `README.md` ภาษาไทยฉบับสมบูรณ์ (โครงสร้างโปรเจกต์, กฎความปลอดภัย, วิธีติดตั้งใน MT5, วิธีเทรน ONNX และคู่มือพัฒนาต่อบนเครื่องอื่น)
+- เพิ่ม `CHANGELOG.md` บันทึกประวัติการพัฒนาตั้งแต่เริ่มต้น
+- เพิ่ม `.gitignore` สำหรับไฟล์ชั่วคราวและ log ของ MT5 / Python
+
+## [1.0.3] - 2026-12-09
+### Fixed
+- เพิ่ม `#property tester_file` สำหรับ `Models\ob_maat_direction_v1.onnx`, `Models\ob_maat_regime_v1.onnx` และ `Models\manifest.json` ใน `OmniBrain_MAAT.mq5` เพื่อแก้ปัญหา `SAFE MODE [ONNX_MANDATORY_FAIL]` ใน MT5 Strategy Tester Agent Sandbox
+- คอมไพล์ `OmniBrain_MAAT.ex5` ใหม่ (`216,574 bytes`, `0 errors, 0 warnings`)
+
+## [1.0.2] - 2026-12-09
+### Changed
+- ปรับค่าเริ่มต้น `InpEntryTF` จาก `PERIOD_M15` เป็น `PERIOD_M5` ใน `OmniBrain_MAAT.mq5` และ `Config/default_inputs.set`
+
+### Added
+- สร้าง `Training/train_onnx.py` และ `Training/requirements.txt` (Chronological split 60/20/20, `StandardScaler` + `MLPClassifier`, ONNX opset 15, ตรวจสอบด้วย `onnxruntime`)
+- เทรนโมเดลจริงจากข้อมูล `XAUUSDm` (`M5` + `H1`, 20,000 แท่ง) ได้ไฟล์:
+  - `Models/ob_maat_direction_v1.onnx` (`input (1,24) -> output (1,3)`, OOS Test Acc `0.3955`, LogLoss `1.1540`)
+  - `Models/ob_maat_regime_v1.onnx` (`input (1,24) -> output (1,5)`, OOS Test Acc `0.9687`, LogLoss `0.0923`)
+- อัปเดต `Models/manifest.json` (`models_present: true` พร้อม SHA-256 checksum จริง)
+
+## [1.0.1] - 2026-12-09
+### Fixed
+- ปรับ `Include/Core/AssetProfile.mqh` เพิ่ม `metal_scale = 6.0` เมื่อ `spec.digits >= 3` เพื่อรองรับทองคำ 3 ทศนิยม (`XAUUSDm`) ที่ค่า ATR ระดับ `9,000–20,000+ points` ไม่ให้ติด `EXTREME_VOLATILITY` / `SAFE_ABNORMAL_VOL`
+
+## [1.0.0] - 2026-12-09
+### Added
+- พัฒนาโครงสร้าง EA OB-MAAT ครบทุกโมดูล:
+  - `Include/Core/` (`Contracts.mqh`, `System.mqh`, `Identity.mqh`, `SymbolSpec.mqh`, `Validator.mqh`, `AssetProfile.mqh`, `State.mqh`)
+  - `Include/Diagnostics/` (`Logger.mqh`, `Performance.mqh`)
+  - `Include/AI/` (`ONNX.mqh`, `Features.mqh`, `Direction.mqh`, `Regime.mqh`, `Recovery.mqh`)
+  - `Include/Strategy/` (`Regime.mqh`, `MTF.mqh`, `Trend.mqh`, `MeanReversion.mqh`, `Breakout.mqh`, `Structure.mqh`, `Signal.mqh`)
+  - `Include/Risk/` (`RiskManager.mqh`, `RiskGate.mqh`, `Drawdown.mqh`, `Exposure.mqh`, `Margin.mqh`)
+  - `Include/Execution/` (`Execution.mqh`, `Position.mqh`, `Basket.mqh`, `Exit.mqh`)
+  - `Include/Recovery/` (`Grid.mqh`, `Hedge.mqh`, `Recovery.mqh`)
+  - `Include/Interface/` (`Dashboard.mqh` Dark Quant Terminal UI 9 ส่วน)
+- แก้ไข deprecation warning `POSITION_COMMISSION` ใน `Include/Recovery/Hedge.mqh` เป็น `HistorySelectByPosition` + `DEAL_COMMISSION`
+- สร้างและคอมไพล์ชุดทดสอบ `Tests/Test_*.mq5` ทั้ง 4 สคริปต์ (`0 errors, 0 warnings`) และสรุปผลใน `Tests/QA_Report.md`

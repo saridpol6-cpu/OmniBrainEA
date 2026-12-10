@@ -1,0 +1,195 @@
+# OmniBrainEA Development History & Architecture
+
+## 1. Baseline Snapshot (V1.6.0)
+
+| Field | Value |
+| :--- | :--- |
+| **Repository URL** | `https://github.com/saridpol6-cpu/OmniBrainEA.git` |
+| **Local Workspace** | `d:\Antigravity\Omnibrain\OmniBrainEA` |
+| **Baseline Branch / Tag** | `main` (no git tags defined at baseline) |
+| **Baseline Commit Hash** | `f423868` (`docs: add edit times to the changelog and a status block to the readme`) |
+| **Development Branch** | `v2.0-dev` (created from `f423868`) |
+| **Download / Audit Timestamp** | `2026-12-10T20:02+07:00` (Asia/Bangkok, UTC+7) |
+| **Core EA Version** | `v1.6.0` (`#property version "1.60"`, `OB_MAAT_VERSION "1.6.0"`) |
+| **Asset-Locked EA Version** | `OmniBrain_BTC.mq5` `v1.0.0` (core `v1.6.0`, `OB_ASSET_TARGET = ASSET_PICK_BTC`, `OB_ASSET_MAGIC = 20260411`) |
+| **Compiled Binary Status** | `OmniBrain_MAAT.ex5` (262,896 bytes) — stale `v1.4.0` binary per `README.md`; `OmniBrain_BTC.ex5` not present |
+
+### Recent Baseline Git History
+- `f423868` — `docs: add edit times to the changelog and a status block to the readme`
+- `2accf57` — `feat(v1.6.0): add per-asset EA builds with OmniBrain_BTC v1.0.0`
+- `a59b06f` — `docs(v1.5.0): record the review pass and calibration details`
+- `1205382` — `chore(backups): add v1.5.0 source and binary snapshots`
+- `b54aa64` — `refactor(v1.5.0): simplify the AI calibration patch`
+
+---
+
+## 2. Full Repository File Inventory
+
+### Root Directory
+| File | Size (bytes) | Role |
+| :--- | ---: | :--- |
+| `.gitignore` | 192 | Git ignore rules |
+| `CHANGELOG.md` | 20,058 | Version history (`v1.0.0`–`v1.6.0`) |
+| `README.md` | 22,539 | Architecture, installation, and feature docs |
+| `OmniBrain_MAAT.mq5` | 464,208 | Standalone bundled multi-asset EA (`v1.6.0`, 35 bundled headers) |
+| `OmniBrain_MAAT.ex5` | 262,896 | Compiled binary (stale `v1.4.0` snapshot) |
+| `OmniBrain_BTC.mq5` | 464,638 | Asset-locked bundled EA for BTC (`v1.0.0`, core `v1.6.0`) |
+
+### `Include/` (35 Modular MQL5 Headers)
+| Subfolder | File | Size (bytes) | Role |
+| :--- | :--- | ---: | :--- |
+| `Core/` | `Contracts.mqh` | 29,665 | Shared enums, structs, constants, `OB_MAAT_VERSION`, `OB_ASSET_*` macros |
+| `Core/` | `System.mqh` | 6,749 | System lifecycle, terminal/environment checks |
+| `Core/` | `Identity.mqh` | 4,206 | Magic number isolation & conflict detection |
+| `Core/` | `SymbolSpec.mqh` | 7,572 | Symbol properties, lot/price normalization, historical spread |
+| `Core/` | `Validator.mqh` | 4,967 | Input & pre-trade validation |
+| `Core/` | `AssetProfile.mqh` | 27,465 | Asset picker (`BTC`, `XAU`, `XAG`, `US30`, `USOIL`), strategy weights, ATR multipliers |
+| `Core/` | `State.mqh` | 8,723 | Persistent EA state (GlobalVariables / file state) |
+| `Diagnostics/` | `Logger.mqh` | 6,097 | Ring buffer & file logger |
+| `Diagnostics/` | `Performance.mqh` | 3,613 | Runtime performance metrics |
+| `AI/` | `ONNX.mqh` | 15,335 | ONNX Runtime wrapper, model loading, manifest & calibration lookup |
+| `AI/` | `Features.mqh` | 12,599 | MQL5 feature vector extraction |
+| `AI/` | `Direction.mqh` | 6,888 | Direction inference adapter, temperature calibration, edge margin |
+| `AI/` | `Regime.mqh` | 4,612 | AI regime classification adapter |
+| `AI/` | `Recovery.mqh` | 11,948 | AI-assisted recovery scoring |
+| `AI/` | `ModelTrainer.mqh` | 16,478 | In-chart training trigger, `ShellExecuteW` Python launch, hot-reload |
+| `Strategy/` | `Regime.mqh` | 15,441 | Deterministic market regime filter |
+| `Strategy/` | `MTF.mqh` | 9,273 | Multi-timeframe trend/bias alignment |
+| `Strategy/` | `Trend.mqh` | 9,375 | Trend-following signal generator |
+| `Strategy/` | `MeanReversion.mqh` | 7,788 | Mean-reversion signal generator |
+| `Strategy/` | `Breakout.mqh` | 7,240 | Breakout signal generator |
+| `Strategy/` | `Structure.mqh` | 9,141 | Market structure signal generator |
+| `Strategy/` | `Signal.mqh` | 10,381 | `CSignalCoordinator` combining strategies + AI advisory |
+| `Risk/` | `Margin.mqh` | 7,625 | Margin level & free margin checks |
+| `Risk/` | `Exposure.mqh` | 6,386 | Gross/net exposure & position count limits |
+| `Risk/` | `Drawdown.mqh` | 7,623 | Daily & max drawdown tracking/locks |
+| `Risk/` | `RiskGate.mqh` | 11,381 | Deterministic pre-trade `RiskGate` |
+| `Risk/` | `RiskManager.mqh` | 12,983 | Position sizing & risk orchestration |
+| `Execution/` | `Position.mqh` | 7,839 | Position tracking & filtering (`_Symbol` + `Magic`) |
+| `Execution/` | `Basket.mqh` | 3,809 | Basket PnL & aggregate position management |
+| `Execution/` | `Execution.mqh` | 15,922 | Order submission, retries, slippage/spread checks |
+| `Execution/` | `Exit.mqh` | 14,622 | SL/TP, breakeven, adaptive trailing stop |
+| `Recovery/` | `Grid.mqh` | 22,546 | Bounded 1.0x grid recovery |
+| `Recovery/` | `Hedge.mqh` | 27,395 | Cost-aware hedge recovery |
+| `Recovery/` | `Recovery.mqh` | 11,742 | Recovery coordinator |
+| `Interface/` | `Dashboard.mqh` | 47,633 | Dark Quant Terminal chart UI |
+
+### `Config/`, `Models/`, `Training/`, `Tests/`, `Backups/`
+| Folder | File | Size (bytes) | Role |
+| :--- | :--- | ---: | :--- |
+| `Config/` | `default_inputs.set` | 527 | Default Strategy Tester / chart inputs |
+| `Models/` | `manifest.json` | 7,265 | Model schema v1.0.0, SHA-256 checksums, `symbol_models` |
+| `Models/` | `calibration.json` | 247 | Default temperature calibration (`direction_temperature: 1.0`) |
+| `Models/` | `ob_maat_direction_v1.onnx` | 16,717 | Generic direction ONNX model |
+| `Models/` | `ob_maat_direction_BTCUSDm_v1.onnx` | 16,717 | BTCUSDm direction ONNX model |
+| `Models/` | `ob_maat_regime_v1.onnx` | 16,980 | Generic regime ONNX model |
+| `Models/` | `ob_maat_regime_BTCUSDm_v1.onnx` | 16,980 | BTCUSDm regime ONNX model |
+| `Training/` | `bundle_mq5.py` | 14,614 | Bundles `Include/**/*.mqh` into `OmniBrain_MAAT.mq5` |
+| `Training/` | `make_asset_ea.py` | 7,009 | Generates asset-locked EAs (e.g. `OmniBrain_BTC.mq5`) |
+| `Training/` | `train_onnx.py` | 22,273 | Trains direction/regime ONNX models & calibration |
+| `Training/` | `train_watcher.py` | 4,592 | Watches for Dashboard training requests |
+| `Training/` | `requirements.txt` | 132 | Python dependencies |
+| `Tests/` | `QA_Report.md` | 5,763 | Existing static audit & test status report |
+| `Tests/` | `Test_Contracts_And_Defaults.mq5` / `.ex5` | 4,787 / 12,736 | Unit test 1 |
+| `Tests/` | `Test_Identity_Spec_State.mq5` / `.ex5` | 4,762 / 19,972 | Unit test 2 |
+| `Tests/` | `Test_RiskGate_And_SafeMode.mq5` / `.ex5` | 7,045 / 31,134 | Unit test 3 |
+| `Tests/` | `Test_Recovery_And_ONNX.mq5` / `.ex5` | 5,673 / 57,272 | Unit test 4 |
+| `Backups/` | `OmniBrain_MAAT_v1.2.0.mq5` / `.ex5` | 425,944 / 243,676 | Archived v1.2.0 snapshot |
+| `Backups/` | `OmniBrain_MAAT_v1.3.0.mq5` / `.ex5` | 430,310 / 247,182 | Archived v1.3.0 snapshot |
+| `Backups/` | `OmniBrain_MAAT_v1.3.0_20261210_144340.*` | 433,784 / 247,182 | Timestamped v1.3.0 snapshot |
+| `Backups/` | `OmniBrain_MAAT_v1.4.0.mq5` / `.ex5` | 457,168 / 262,896 | Archived v1.4.0 snapshot |
+| `Backups/` | `OmniBrain_MAAT_v1.5.0.mq5` / `.ex5` | 464,653 / 262,896 | Archived v1.5.0 snapshot |
+
+---
+
+## 3. Module Dependency Map
+
+### Build & Bundling Architecture
+- `OmniBrain_MAAT.mq5` and `OmniBrain_BTC.mq5` are **self-contained single-file EAs** generated by `Training/bundle_mq5.py` and `Training/make_asset_ea.py`.
+- Both files inline all **35 headers** from `Include/` in topological order (`//=== BEGIN BUNDLED: ... ===` ... `//=== END BUNDLED: ... ===`), stripping `#include` directives and header guards.
+- `OmniBrain_BTC.mq5` prepends 5 `#define OB_ASSET_*` macros (`OB_ASSET_EA_NAME`, `OB_ASSET_SHORT_NAME`, `OB_ASSET_VERSION`, `OB_ASSET_TARGET`, `OB_ASSET_MAGIC`) before `Include/Core/Contracts.mqh`.
+- `Tests/*.mq5` directly `#include` the modular headers under `Include/`.
+
+### Topological Dependency Graph (`Include/`)
+
+```mermaid
+flowchart TD
+    Contracts["Core/Contracts.mqh"]
+    System["Core/System.mqh"] --> Contracts
+    Identity["Core/Identity.mqh"] --> Contracts
+    SymbolSpec["Core/SymbolSpec.mqh"] --> Contracts
+    State["Core/State.mqh"] --> Contracts
+    Validator["Core/Validator.mqh"] --> Contracts
+    Validator --> SymbolSpec
+    AssetProfile["Core/AssetProfile.mqh"] --> Contracts
+    AssetProfile --> SymbolSpec
+
+    Logger["Diagnostics/Logger.mqh"] --> Contracts
+    Performance["Diagnostics/Performance.mqh"] --> Contracts
+
+    ONNX["AI/ONNX.mqh"] --> Contracts
+    Features["AI/Features.mqh"] --> Contracts
+    AIDir["AI/Direction.mqh"] --> Contracts
+    AIDir --> ONNX
+    AIReg["AI/Regime.mqh"] --> Contracts
+    AIReg --> ONNX
+    AIRec["AI/Recovery.mqh"] --> Contracts
+    AIRec --> ONNX
+    AIRec --> Features
+    AIRec --> AIDir
+    AIRec --> AIReg
+    ModelTrainer["AI/ModelTrainer.mqh"] --> Contracts
+
+    StratReg["Strategy/Regime.mqh"] --> Contracts
+    MTF["Strategy/MTF.mqh"] --> StratReg
+    Trend["Strategy/Trend.mqh"] --> MTF
+    MeanRev["Strategy/MeanReversion.mqh"] --> MTF
+    Breakout["Strategy/Breakout.mqh"] --> MTF
+    Structure["Strategy/Structure.mqh"] --> MTF
+    Signal["Strategy/Signal.mqh"] --> Trend
+    Signal --> MeanRev
+    Signal --> Breakout
+    Signal --> Structure
+
+    Margin["Risk/Margin.mqh"] --> Contracts
+    Exposure["Risk/Exposure.mqh"] --> Contracts
+    Drawdown["Risk/Drawdown.mqh"] --> Contracts
+    RiskGate["Risk/RiskGate.mqh"] --> Contracts
+    RiskGate --> Margin
+    RiskGate --> Exposure
+    RiskGate --> Drawdown
+    RiskMgr["Risk/RiskManager.mqh"] --> Contracts
+    RiskMgr --> Margin
+    RiskMgr --> Exposure
+    RiskMgr --> Drawdown
+    RiskMgr --> RiskGate
+
+    Position["Execution/Position.mqh"] --> Contracts
+    Basket["Execution/Basket.mqh"] --> Contracts
+    Basket --> Position
+    Execution["Execution/Execution.mqh"] --> Contracts
+    Execution --> RiskMgr
+    Exit["Execution/Exit.mqh"] --> Contracts
+    Exit --> AssetProfile
+    Exit --> RiskMgr
+    Exit --> Position
+    Exit --> Execution
+
+    Grid["Recovery/Grid.mqh"] --> Contracts
+    Hedge["Recovery/Hedge.mqh"] --> Contracts
+    Recovery["Recovery/Recovery.mqh"] --> Grid
+    Recovery --> Hedge
+
+    Dashboard["Interface/Dashboard.mqh"] --> Contracts
+```
+
+### Bundled Topological Order in `OmniBrain_MAAT.mq5` & `OmniBrain_BTC.mq5`
+1. **Core**: `Contracts.mqh` → `System.mqh` → `Identity.mqh` → `SymbolSpec.mqh` → `Validator.mqh` → `AssetProfile.mqh` → `State.mqh`
+2. **Diagnostics**: `Logger.mqh` → `Performance.mqh`
+3. **AI**: `ONNX.mqh` → `Features.mqh` → `Direction.mqh` → `Regime.mqh` → `Recovery.mqh` → `ModelTrainer.mqh`
+4. **Strategy**: `Regime.mqh` → `MTF.mqh` → `Trend.mqh` → `MeanReversion.mqh` → `Breakout.mqh` → `Structure.mqh` → `Signal.mqh`
+5. **Risk**: `Margin.mqh` → `Exposure.mqh` → `Drawdown.mqh` → `RiskGate.mqh` → `RiskManager.mqh`
+6. **Execution**: `Position.mqh` → `Basket.mqh` → `Execution.mqh` → `Exit.mqh`
+7. **Recovery**: `Grid.mqh` → `Hedge.mqh` → `Recovery.mqh`
+8. **Interface**: `Dashboard.mqh`
+9. **EA Entrypoints**: Inputs, global instances, `OnInit`, `OnDeinit`, `OnTick`, `OnTimer`, `OnTradeTransaction`, `OnChartEvent` (in `OmniBrain_MAAT.mq5` / `OmniBrain_BTC.mq5`)

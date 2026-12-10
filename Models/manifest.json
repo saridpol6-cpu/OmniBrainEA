@@ -3,7 +3,7 @@
   "system": "OB-MAAT",
   "feature_schema_version": "1.0.0",
   "models_present": true,
-  "note": "No .onnx binary files are fabricated or bundled. Supply real trained ONNX models matching this schema and update sha256 checksums before enabling AI inference.",
+  "note": "Bundled generic and BTCUSDm ONNX models match schema v1.0.0. calibration_BTCUSDm.json and ob_maat_recovery_v1.onnx are not yet generated (requires live MT5 bar/recovery export via train_watcher.py).",
   "feature_schemas": {
     "market_24": {
       "dimension": 24,

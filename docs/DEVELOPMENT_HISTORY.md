@@ -193,3 +193,35 @@ flowchart TD
 7. **Recovery**: `Grid.mqh` → `Hedge.mqh` → `Recovery.mqh`
 8. **Interface**: `Dashboard.mqh`
 9. **EA Entrypoints**: Inputs, global instances, `OnInit`, `OnDeinit`, `OnTick`, `OnTimer`, `OnTradeTransaction`, `OnChartEvent` (in `OmniBrain_MAAT.mq5` / `OmniBrain_BTC.mq5`)
+
+
+---
+
+## 4. v2.0-dev Development & Remediation History (Phases 0 – 6)
+
+### Phase 0 — Baseline Audit & Dependency Mapping (`7243d35`)
+- Created `v2.0-dev` from baseline `f423868` (`main`).
+- Inventoried all repository files and mapped the 35-header topological dependency graph.
+- Consolidated multi-agent audit findings (`mql5-exec`, `risk-eng`, `ai-ml`, `quant-strat`, `qa-perf`) into `docs/AUDIT_REPORT.md` and `docs/DEFECT_REGISTER.md` (10 Critical Defects `DEF-001`–`DEF-010`, 16 secondary defects).
+
+### Phase 1 — Core, Risk & Execution Safety (`6b982e7` + EA integration)
+- **Files Modified:** `Include/Core/Contracts.mqh`, `Include/Core/State.mqh`, `Include/Execution/Execution.mqh`, `Include/Execution/Position.mqh`, `Include/Execution/Basket.mqh`, `Include/Risk/Drawdown.mqh`, `Include/Risk/Exposure.mqh`, `Include/Risk/RiskGate.mqh`, `Include/Risk/RiskManager.mqh`, `Include/Recovery/Grid.mqh`, `Include/Recovery/Hedge.mqh`, `OmniBrain_MAAT.mq5`, `OmniBrain_BTC.mq5`.
+- **Changes:** Persistent atomic drawdown/Safe Mode state (`DEF-001`), mandatory hedge/grid SL & open-risk accounting (`DEF-002`), idempotent order tagging & timeout reconciliation (`DEF-003`), `SPREAD_MODE_AUTO_HIST` resolution (`DEF-004`), volume step & partial fill fixes, account-wide exposure caps, Safe Mode hysteresis, and `docs/ARCHITECTURE_V2.md` / `docs/RISK_MANAGEMENT.md`.
+- **Verification:** `MetaEditor64.exe` compiled `OmniBrain_MAAT.mq5`, `OmniBrain_BTC.mq5`, and all 4 existing unit tests with 0 errors, 0 warnings.
+
+### Phase 2 — AI Quality & Pipeline Integrity
+- **Files Modified/Created:** `Training/train_onnx.py`, `Training/benchmark_models.py`, `Include/AI/Features.mqh`, `Include/AI/ONNX.mqh`, `Include/AI/Recovery.mqh`, `Include/AI/ModelTrainer.mqh`, `Models/manifest.json`, `docs/AI_MODEL_RESEARCH.md`.
+- **Changes:** Purged/embargoed splits & forward-looking regime labels (`DEF-006`), Triple-Barrier cost-aware labeling (`DEF-007`), `ddof=0` BB & spread parity + `manifest.json` SHA-256 enforcement (`DEF-009`), purged walk-forward CV + OOS deployment gate (`DEF-010`), runtime drift EMAs (`DEF-011`), and `InpEntryTF` wiring (`DEF-012`).
+- **Verification:** `Training/benchmark_models.py` passed all assertions (`RandomForest`: `LogLoss 1.0940`, `ECE 0.0307`, `+0.2123 R`, `PF 1.47`).
+
+### Phase 3 — Strategy Unblocking & Handle Consolidation
+- **Files Modified/Created:** `Include/Strategy/{Regime,MTF,Trend,MeanReversion,Breakout,Structure,Signal}.mqh`, `docs/STRATEGY_RESEARCH.md`, `OmniBrain_MAAT.mq5`, `OmniBrain_BTC.mq5`.
+- **Changes:** Ranking-only `weight_*`, graceful short-history MTF fallback, MR vs Breakout conflict exemption, MR 1.25R geometry (`DEF-005`), and shared `CopyRates` + `ComputeEMA`/`ComputeWilderATR` helpers cutting handles from **36 → 15** (`<= 16`, `DEF-010`).
+
+### Phase 4 — Full Integration, Compilation & QA (`Tests/QA_Report.md`)
+- **Files Modified/Created:** `Tests/Test_RiskGate_And_SafeMode.mq5`, `Tests/Test_V2_Defects_And_Perf.mq5`, `Tests/test_ai_pipeline.py`, `Tests/QA_Report.md`, `docs/TEST_PLAN.md`, `OmniBrain_MAAT.ex5`, `OmniBrain_BTC.ex5`.
+- **Verification:** All 7 `.mq5` targets compiled with 0 errors, 0 warnings; `Tests/test_ai_pipeline.py` passed all ONNX/SHA-256/purge/parity checks; static §1–§12 invariants passed. Strategy Tester, Demo Forward Test, and live 1 GB VPS soak remain `NOT TESTED` pending active MT5 terminal/VPS.
+
+### Phases 5 & 6 — Release Documentation, Tagging & Push
+- Created `docs/TEST_RESULTS.md`, `docs/CHANGELOG.md`, `docs/RELEASE_NOTES_V2.md`; updated `docs/DEFECT_REGISTER.md` and `docs/DEVELOPMENT_HISTORY.md`.
+- Tagged `v2.0.0-rc1` on `v2.0-dev`.

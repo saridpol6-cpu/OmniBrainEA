@@ -87,6 +87,37 @@ public:
       m_state.last_reset_time     = TimeTradeServer();
    }
 
+   void RestorePersisted(const double daily_start_eq,
+                         const double daily_peak_eq,
+                         const double acct_peak_eq,
+                         const int server_day_key,
+                         const bool emergency_triggered)
+   {
+      const double eq = AccountInfoDouble(ACCOUNT_EQUITY);
+      const datetime now = TimeTradeServer();
+      const int today = ComputeServerDayKey(now);
+
+      if(acct_peak_eq > 0.0)
+         m_state.account_peak_equity = MathMax(m_state.account_peak_equity, acct_peak_eq);
+
+      if(server_day_key == today && daily_start_eq > 0.0)
+      {
+         m_state.daily_start_equity  = daily_start_eq;
+         m_state.daily_peak_equity   = MathMax(daily_peak_eq, MathMax(daily_start_eq, eq));
+         m_state.last_server_day_key = today;
+      }
+
+      if(emergency_triggered)
+      {
+         m_state.emergency_triggered = true;
+         m_state.band                = DD_EMERGENCY;
+      }
+
+      BasketSummary empty_basket;
+      empty_basket.Reset();
+      Update(empty_basket, now);
+   }
+
    void ConfigureLimits(const double max_daily_dd_pct,
                         const double max_total_dd_pct,
                         const double max_basket_dd_pct)

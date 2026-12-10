@@ -544,6 +544,9 @@ struct OrderResultInfo
    double   filled_volume;
    double   requested_price;
    double   filled_price;
+   double   exec_ms;
+   double   slippage_points;
+   bool     is_partial;
    int      retries_used;
    datetime executed_at;
    string   action_label;
@@ -561,6 +564,9 @@ struct OrderResultInfo
       filled_volume    = 0.0;
       requested_price  = 0.0;
       filled_price     = 0.0;
+      exec_ms          = 0.0;
+      slippage_points  = 0.0;
+      is_partial       = false;
       retries_used     = 0;
       executed_at      = 0;
       action_label     = "NONE";
@@ -619,6 +625,7 @@ struct SystemInputConfig
    double            max_daily_dd_pct;
    double            max_total_dd_pct;
    double            max_basket_dd_pct;
+   ENUM_SPREAD_MODE  spread_mode;
    double            max_spread_points;
    int               max_grid_levels;
    double            max_hedge_ratio;
@@ -637,6 +644,7 @@ struct SystemInputConfig
       max_daily_dd_pct       = 3.00;
       max_total_dd_pct       = 8.00;
       max_basket_dd_pct      = 4.00;
+      spread_mode            = SPREAD_MODE_AUTO_HIST;
       max_spread_points      = 50.0;
       max_grid_levels        = 3;
       max_hedge_ratio        = 0.50;
@@ -2289,19 +2297,111 @@ private:
 
    string   m_gv_hwm_key;
    string   m_gv_daily_eq_key;
+   string   m_gv_daily_peak_key;
    string   m_gv_daily_day_key;
+   string   m_gv_dd_emg_key;
+   string   m_gv_safe_mode_key;
+   string   m_gv_safe_reason_key;
+   string   m_gv_consec_err_key;
+   string   m_state_file_rel;
 
    double   m_equity_hwm;
    double   m_daily_start_equity;
+   double   m_daily_peak_equity;
    int      m_server_day_yyyymmdd;
+   bool     m_dd_emergency_latched;
+   bool     m_safe_mode_latched;
+   int      m_safe_reason_latched;
+   int      m_consecutive_errors;
    double   m_max_basket_dd_pct;
    bool     m_initialized;
 
-   int GetServerDayYYYYMMDD() const
+   int GetServerDayYYYYMMDD(const datetime server_time = 0) const
    {
+      datetime t = (server_time > 0) ? server_time : TimeTradeServer();
+      if(t <= 0)
+         t = TimeCurrent();
       MqlDateTime dt;
-      TimeToStruct(TimeCurrent(), dt);
+      TimeToStruct(t, dt);
       return (dt.year * 10000 + dt.mon * 100 + dt.day);
+   }
+
+   bool WriteStateFileAtomic() const
+   {
+      if(!m_initialized || m_state_file_rel == "")
+         return false;
+
+      FolderCreate("OmniBrain", 0);
+      const string tmp_rel = m_state_file_rel + ".tmp";
+      const int fh = FileOpen(tmp_rel, FILE_WRITE | FILE_TXT | FILE_ANSI);
+      if(fh == INVALID_HANDLE)
+         return false;
+
+      FileWriteString(fh, "version=2\n");
+      FileWriteString(fh, StringFormat("account=%I64d\n", m_account_login));
+      FileWriteString(fh, StringFormat("hwm=%.8f\n", m_equity_hwm));
+      FileWriteString(fh, StringFormat("daily_start=%.8f\n", m_daily_start_equity));
+      FileWriteString(fh, StringFormat("daily_peak=%.8f\n", m_daily_peak_equity));
+      FileWriteString(fh, StringFormat("server_day=%d\n", m_server_day_yyyymmdd));
+      FileWriteString(fh, StringFormat("dd_emergency=%d\n", m_dd_emergency_latched ? 1 : 0));
+      FileWriteString(fh, StringFormat("safe_mode=%d\n", m_safe_mode_latched ? 1 : 0));
+      FileWriteString(fh, StringFormat("safe_reason=%d\n", m_safe_reason_latched));
+      FileWriteString(fh, StringFormat("consec_errors=%d\n", m_consecutive_errors));
+      FileFlush(fh);
+      FileClose(fh);
+
+      if(!FileMove(tmp_rel, 0, m_state_file_rel, FILE_REWRITE))
+      {
+         FileDelete(tmp_rel);
+         return false;
+      }
+      return true;
+   }
+
+   bool ReadStateFile(double &out_hwm,
+                      double &out_daily_start,
+                      double &out_daily_peak,
+                      int &out_day,
+                      bool &out_dd_emg,
+                      bool &out_safe_mode,
+                      int &out_safe_reason,
+                      int &out_consec_err) const
+   {
+      out_hwm         = 0.0;
+      out_daily_start = 0.0;
+      out_daily_peak  = 0.0;
+      out_day         = 0;
+      out_dd_emg      = false;
+      out_safe_mode   = false;
+      out_safe_reason = 0;
+      out_consec_err  = 0;
+
+      if(m_state_file_rel == "" || !FileIsExist(m_state_file_rel))
+         return false;
+
+      const int fh = FileOpen(m_state_file_rel, FILE_READ | FILE_TXT | FILE_ANSI);
+      if(fh == INVALID_HANDLE)
+         return false;
+
+      while(!FileIsEnding(fh))
+      {
+         string line = FileReadString(fh);
+         int eq_pos = StringFind(line, "=");
+         if(eq_pos <= 0)
+            continue;
+         string k = StringSubstr(line, 0, eq_pos);
+         string v = StringSubstr(line, eq_pos + 1);
+         if(k == "hwm")                out_hwm         = StringToDouble(v);
+         else if(k == "daily_start")   out_daily_start = StringToDouble(v);
+         else if(k == "daily_peak")    out_daily_peak  = StringToDouble(v);
+         else if(k == "server_day")    out_day         = (int)StringToInteger(v);
+         else if(k == "dd_emergency")  out_dd_emg      = (StringToInteger(v) != 0);
+         else if(k == "safe_mode")     out_safe_mode   = (StringToInteger(v) != 0);
+         else if(k == "safe_reason")   out_safe_reason = (int)StringToInteger(v);
+         else if(k == "consec_errors") out_consec_err  = (int)StringToInteger(v);
+      }
+      FileClose(fh);
+      return true;
    }
 
    void PersistState() const
@@ -2310,23 +2410,41 @@ private:
          return;
       GlobalVariableSet(m_gv_hwm_key, m_equity_hwm);
       GlobalVariableSet(m_gv_daily_eq_key, m_daily_start_equity);
+      GlobalVariableSet(m_gv_daily_peak_key, m_daily_peak_equity);
       GlobalVariableSet(m_gv_daily_day_key, (double)m_server_day_yyyymmdd);
+      GlobalVariableSet(m_gv_dd_emg_key, m_dd_emergency_latched ? 1.0 : 0.0);
+      GlobalVariableSet(m_gv_safe_mode_key, m_safe_mode_latched ? 1.0 : 0.0);
+      GlobalVariableSet(m_gv_safe_reason_key, (double)m_safe_reason_latched);
+      GlobalVariableSet(m_gv_consec_err_key, (double)m_consecutive_errors);
+      GlobalVariablesFlush();
+      WriteStateFileAtomic();
    }
 
 public:
    CStateManager()
    {
-      m_account_login       = 0;
-      m_symbol              = _Symbol;
-      m_magic               = OB_DEFAULT_MAGIC_NUMBER;
-      m_gv_hwm_key          = "";
-      m_gv_daily_eq_key     = "";
-      m_gv_daily_day_key    = "";
-      m_equity_hwm          = 0.0;
-      m_daily_start_equity  = 0.0;
-      m_server_day_yyyymmdd = 0;
-      m_max_basket_dd_pct   = 0.0;
-      m_initialized         = false;
+      m_account_login        = 0;
+      m_symbol               = _Symbol;
+      m_magic                = OB_DEFAULT_MAGIC_NUMBER;
+      m_gv_hwm_key           = "";
+      m_gv_daily_eq_key      = "";
+      m_gv_daily_peak_key    = "";
+      m_gv_daily_day_key     = "";
+      m_gv_dd_emg_key        = "";
+      m_gv_safe_mode_key     = "";
+      m_gv_safe_reason_key   = "";
+      m_gv_consec_err_key    = "";
+      m_state_file_rel       = "";
+      m_equity_hwm           = 0.0;
+      m_daily_start_equity   = 0.0;
+      m_daily_peak_equity    = 0.0;
+      m_server_day_yyyymmdd  = 0;
+      m_dd_emergency_latched = false;
+      m_safe_mode_latched    = false;
+      m_safe_reason_latched  = 0;
+      m_consecutive_errors   = 0;
+      m_max_basket_dd_pct    = 0.0;
+      m_initialized          = false;
    }
 
    bool Init(const string symbol, const long magic)
@@ -2335,33 +2453,72 @@ public:
       m_symbol        = symbol;
       m_magic         = magic;
 
-      string prefix      = StringFormat("OBMAAT_ST_%I64d_%s_%I64d", m_account_login, m_symbol, m_magic);
-      m_gv_hwm_key       = prefix + "_HWM";
-      m_gv_daily_eq_key  = prefix + "_DEQ";
-      m_gv_daily_day_key = prefix + "_DAY";
+      // Account-level keys for equity/drawdown/emergency state (shared across charts on same account)
+      string acct_prefix     = StringFormat("OBMAAT_ACCT_%I64d", m_account_login);
+      string inst_prefix     = StringFormat("OBMAAT_ST_%I64d_%s_%I64d", m_account_login, m_symbol, m_magic);
+      m_gv_hwm_key           = acct_prefix + "_HWM";
+      m_gv_daily_eq_key      = acct_prefix + "_DEQ";
+      m_gv_daily_peak_key    = acct_prefix + "_DPEQ";
+      m_gv_daily_day_key     = acct_prefix + "_DAY";
+      m_gv_dd_emg_key        = acct_prefix + "_EMG";
+      m_gv_safe_mode_key     = inst_prefix + "_SM";
+      m_gv_safe_reason_key   = inst_prefix + "_SMR";
+      m_gv_consec_err_key    = inst_prefix + "_ERR";
+      m_state_file_rel       = StringFormat("OmniBrain\\state_%I64d_%I64d.dat", m_account_login, m_magic);
 
       double eq  = AccountInfoDouble(ACCOUNT_EQUITY);
       double bal = AccountInfoDouble(ACCOUNT_BALANCE);
       double base_eq = (eq > 0.0) ? eq : bal;
       int today = GetServerDayYYYYMMDD();
 
-      if(GlobalVariableCheck(m_gv_hwm_key))
-         m_equity_hwm = MathMax(GlobalVariableGet(m_gv_hwm_key), base_eq);
-      else
-         m_equity_hwm = base_eq;
+      double f_hwm = 0.0, f_dstart = 0.0, f_dpeak = 0.0;
+      int f_day = 0, f_sreason = 0, f_cerr = 0;
+      bool f_emg = false, f_sm = false;
+      const bool has_file = ReadStateFile(f_hwm, f_dstart, f_dpeak, f_day, f_emg, f_sm, f_sreason, f_cerr);
 
-      if(GlobalVariableCheck(m_gv_daily_day_key) && GlobalVariableCheck(m_gv_daily_eq_key))
+      // Restore Account Peak Equity (HWM) - never lower than persisted or current equity
+      double gv_hwm = GlobalVariableCheck(m_gv_hwm_key) ? GlobalVariableGet(m_gv_hwm_key) : 0.0;
+      // Backward compatibility: migrate legacy per-symbol+magic HWM if present
+      string legacy_hwm_key = inst_prefix + "_HWM";
+      if(GlobalVariableCheck(legacy_hwm_key))
+         gv_hwm = MathMax(gv_hwm, GlobalVariableGet(legacy_hwm_key));
+      m_equity_hwm = MathMax(base_eq, MathMax(gv_hwm, f_hwm));
+
+      // Restore Daily Start Equity & Daily Peak Equity for matching server day
+      int gv_day = GlobalVariableCheck(m_gv_daily_day_key) ? (int)GlobalVariableGet(m_gv_daily_day_key) : 0;
+      double gv_deq = GlobalVariableCheck(m_gv_daily_eq_key) ? GlobalVariableGet(m_gv_daily_eq_key) : 0.0;
+      double gv_dpeq = GlobalVariableCheck(m_gv_daily_peak_key) ? GlobalVariableGet(m_gv_daily_peak_key) : 0.0;
+
+      if(gv_day == today && gv_deq > 0.0)
       {
-         int saved_day = (int)GlobalVariableGet(m_gv_daily_day_key);
-         if(saved_day == today)
-            m_daily_start_equity = MathMax(0.01, GlobalVariableGet(m_gv_daily_eq_key));
-         else
-            m_daily_start_equity = MathMax(eq, bal);
+         m_daily_start_equity = gv_deq;
+         m_daily_peak_equity  = MathMax(base_eq, MathMax(gv_dpeq, gv_deq));
+      }
+      else if(has_file && f_day == today && f_dstart > 0.0)
+      {
+         m_daily_start_equity = f_dstart;
+         m_daily_peak_equity  = MathMax(base_eq, MathMax(f_dpeak, f_dstart));
       }
       else
       {
          m_daily_start_equity = MathMax(eq, bal);
+         m_daily_peak_equity  = m_daily_start_equity;
       }
+
+      if(has_file && f_day == today)
+         m_daily_peak_equity = MathMax(m_daily_peak_equity, f_dpeak);
+
+      // Restore latched DD Emergency & Safe Mode / Error counters
+      bool gv_emg = GlobalVariableCheck(m_gv_dd_emg_key) ? (GlobalVariableGet(m_gv_dd_emg_key) > 0.5) : false;
+      m_dd_emergency_latched = (gv_emg || f_emg);
+
+      bool gv_sm = GlobalVariableCheck(m_gv_safe_mode_key) ? (GlobalVariableGet(m_gv_safe_mode_key) > 0.5) : false;
+      int gv_sr  = GlobalVariableCheck(m_gv_safe_reason_key) ? (int)GlobalVariableGet(m_gv_safe_reason_key) : 0;
+      int gv_err = GlobalVariableCheck(m_gv_consec_err_key) ? (int)GlobalVariableGet(m_gv_consec_err_key) : 0;
+
+      m_safe_mode_latched   = (gv_sm || f_sm);
+      m_safe_reason_latched = (gv_sm ? gv_sr : (f_sm ? f_sreason : 0));
+      m_consecutive_errors  = MathMax(gv_err, f_cerr);
 
       m_server_day_yyyymmdd = today;
       m_initialized = true;
@@ -2369,20 +2526,27 @@ public:
       return true;
    }
 
-   void UpdateEquityAndRollover()
+   void UpdateEquityAndRollover(const datetime server_time = 0)
    {
       if(!m_initialized)
          return;
 
       double eq  = AccountInfoDouble(ACCOUNT_EQUITY);
       double bal = AccountInfoDouble(ACCOUNT_BALANCE);
-      int today  = GetServerDayYYYYMMDD();
+      int today  = GetServerDayYYYYMMDD(server_time);
       bool changed = false;
 
       if(today != m_server_day_yyyymmdd)
       {
          m_server_day_yyyymmdd = today;
          m_daily_start_equity  = MathMax(eq, bal);
+         m_daily_peak_equity   = m_daily_start_equity;
+         changed = true;
+      }
+
+      if(eq > m_daily_peak_equity)
+      {
+         m_daily_peak_equity = eq;
          changed = true;
       }
 
@@ -2396,11 +2560,69 @@ public:
          PersistState();
    }
 
+   void SetDrawdownSnapshot(const double daily_start_eq,
+                            const double daily_peak_eq,
+                            const double acct_peak_eq,
+                            const int server_day_key,
+                            const bool emergency_triggered)
+   {
+      if(!m_initialized)
+         return;
+
+      bool changed = false;
+      if(daily_start_eq > 0.0 && MathAbs(daily_start_eq - m_daily_start_equity) > 1e-6)
+      {
+         m_daily_start_equity = daily_start_eq;
+         changed = true;
+      }
+      if(daily_peak_eq > 0.0 && MathAbs(daily_peak_eq - m_daily_peak_equity) > 1e-6)
+      {
+         m_daily_peak_equity = daily_peak_eq;
+         changed = true;
+      }
+      if(acct_peak_eq > 0.0 && MathAbs(acct_peak_eq - m_equity_hwm) > 1e-6)
+      {
+         m_equity_hwm = acct_peak_eq;
+         changed = true;
+      }
+      if(server_day_key > 0 && server_day_key != m_server_day_yyyymmdd)
+      {
+         m_server_day_yyyymmdd = server_day_key;
+         changed = true;
+      }
+      if(emergency_triggered != m_dd_emergency_latched)
+      {
+         m_dd_emergency_latched = emergency_triggered;
+         changed = true;
+      }
+      if(changed)
+         PersistState();
+   }
+
+   void SetLatchedSafeAndErrors(const bool safe_mode,
+                                const int safe_reason,
+                                const int consecutive_errors)
+   {
+      if(!m_initialized)
+         return;
+
+      if(safe_mode != m_safe_mode_latched ||
+         safe_reason != m_safe_reason_latched ||
+         consecutive_errors != m_consecutive_errors)
+      {
+         m_safe_mode_latched   = safe_mode;
+         m_safe_reason_latched = safe_reason;
+         m_consecutive_errors  = MathMax(0, consecutive_errors);
+         PersistState();
+      }
+   }
+
    void ResetDailyStats()
    {
       double eq  = AccountInfoDouble(ACCOUNT_EQUITY);
       double bal = AccountInfoDouble(ACCOUNT_BALANCE);
       m_daily_start_equity  = MathMax(eq, bal);
+      m_daily_peak_equity   = m_daily_start_equity;
       m_server_day_yyyymmdd = GetServerDayYYYYMMDD();
       PersistState();
    }
@@ -2531,7 +2753,12 @@ public:
 
    double GetEquityHWM()         const { return m_equity_hwm; }
    double GetDailyStartEquity()  const { return m_daily_start_equity; }
+   double GetDailyPeakEquity()   const { return m_daily_peak_equity; }
    int    GetServerDay()         const { return m_server_day_yyyymmdd; }
+   bool   IsDDEmergencyLatched() const { return m_dd_emergency_latched; }
+   bool   IsSafeModeLatched()    const { return m_safe_mode_latched; }
+   int    GetSafeReasonLatched() const { return m_safe_reason_latched; }
+   int    GetConsecutiveErrors() const { return m_consecutive_errors; }
 };
 //=== END BUNDLED: Include/Core/State.mqh ===
 
@@ -3296,6 +3523,131 @@ public:
       return base_prefix + version_suffix;
    }
 
+   // Extract a JSON object block "{...}" for a given key starting from search_from
+   static bool        ExtractJsonObjectBlock(const string &txt, const string key, const int search_from, string &out_block)
+   {
+      out_block = "";
+      const string needle = "\"" + key + "\"";
+      const int pos = StringFind(txt, needle, search_from);
+      if(pos < 0)
+         return false;
+      const int colon = StringFind(txt, ":", pos + StringLen(needle));
+      if(colon < 0)
+         return false;
+      const int brace_start = StringFind(txt, "{", colon + 1);
+      if(brace_start < 0)
+         return false;
+
+      const int len = StringLen(txt);
+      int depth = 0;
+      bool in_str = false;
+      for(int i = brace_start; i < len; i++)
+      {
+         ushort ch = StringGetCharacter(txt, i);
+         if(ch == '"' && (i == 0 || StringGetCharacter(txt, i - 1) != '\\'))
+            in_str = !in_str;
+         if(in_str)
+            continue;
+         if(ch == '{')
+            depth++;
+         else if(ch == '}')
+         {
+            depth--;
+            if(depth == 0)
+            {
+               out_block = StringSubstr(txt, brace_start, i - brace_start + 1);
+               return true;
+            }
+         }
+      }
+      return false;
+   }
+
+   static bool        ExtractJsonStringValue(const string &txt, const string key, string &out_val)
+   {
+      out_val = "";
+      const string needle = "\"" + key + "\"";
+      const int pos = StringFind(txt, needle);
+      if(pos < 0)
+         return false;
+      const int colon = StringFind(txt, ":", pos + StringLen(needle));
+      if(colon < 0)
+         return false;
+      const int q1 = StringFind(txt, "\"", colon + 1);
+      if(q1 < 0)
+         return false;
+      const int q2 = StringFind(txt, "\"", q1 + 1);
+      if(q2 < 0)
+         return false;
+      out_val = StringSubstr(txt, q1 + 1, q2 - q1 - 1);
+      return true;
+   }
+
+   // DEF-009: Resolve expected file, version, and SHA-256 from Models/manifest.json
+   static bool        ResolveManifestModelSpec(const string model_key,
+                                               const string symbol,
+                                               string &out_file,
+                                               string &out_version,
+                                               string &out_sha256)
+   {
+      out_file    = "";
+      out_version = "1.0.0";
+      out_sha256  = "";
+
+      const string manifest_path = "Models/manifest.json";
+      bool has_local  = FileIsExist(manifest_path, 0);
+      bool has_common = FileIsExist(manifest_path, FILE_COMMON);
+      if(!has_local && !has_common)
+         return false;
+
+      int common_flag = 0;
+      if(has_local && has_common)
+      {
+         long t_local  = (long)FileGetInteger(manifest_path, FILE_MODIFY_DATE, false);
+         long t_common = (long)FileGetInteger(manifest_path, FILE_MODIFY_DATE, true);
+         common_flag   = (t_common > t_local) ? FILE_COMMON : 0;
+      }
+      else if(has_common)
+         common_flag = FILE_COMMON;
+
+      int fh = FileOpen(manifest_path, FILE_READ | FILE_TXT | FILE_ANSI | common_flag);
+      if(fh == INVALID_HANDLE)
+         return false;
+
+      string txt = "";
+      while(!FileIsEnding(fh) && StringLen(txt) < 262144)
+         txt += FileReadString(fh) + "\n";
+      FileClose(fh);
+
+      string target_block = "";
+      const string sym_token = SanitizeSymbolToken(symbol);
+      string sym_models_block = "";
+      if(StringLen(sym_token) > 0 && sym_token != "UNKNOWN" &&
+         ExtractJsonObjectBlock(txt, "symbol_models", 0, sym_models_block))
+      {
+         string sym_block = "";
+         if(ExtractJsonObjectBlock(sym_models_block, sym_token, 0, sym_block))
+            ExtractJsonObjectBlock(sym_block, model_key, 0, target_block);
+      }
+
+      if(StringLen(target_block) == 0)
+      {
+         string models_block = "";
+         if(ExtractJsonObjectBlock(txt, "models", 0, models_block))
+            ExtractJsonObjectBlock(models_block, model_key, 0, target_block);
+      }
+
+      if(StringLen(target_block) == 0)
+         return false;
+
+      ExtractJsonStringValue(target_block, "file", out_file);
+      string ver = "";
+      if(ExtractJsonStringValue(target_block, "version", ver) && StringLen(ver) > 0)
+         out_version = ver;
+      ExtractJsonStringValue(target_block, "sha256", out_sha256);
+      return (StringLen(out_file) > 0);
+   }
+
    ENUM_SYSTEM_STATUS GetStatus() const          { return m_status; }
    string             GetModelVersion() const    { return m_spec.version; }
    string             GetFilePath() const        { return m_spec.file_path; }
@@ -3330,6 +3682,8 @@ private:
    ENUM_TIMEFRAMES m_tf;
    bool            m_initialized;
    string          m_last_error;
+   int             m_last_clipped_count;
+   double          m_last_drift_ratio;
 
    // Cached indicator handles (strictly _Symbol)
    int             m_h_atr;
@@ -3343,13 +3697,22 @@ private:
    int             m_h_h1_ema50;
    int             m_h_h1_atr;
 
-   double          ClampFeature(const double val) const
+   double          ClampFeature(const double val, int &clipped_count) const
    {
       if(!MathIsValidNumber(val))
+      {
+         clipped_count++;
          return 0.0;
-      if(val < OB_AI_FEATURE_CLIP_MIN) return OB_AI_FEATURE_CLIP_MIN;
-      if(val > OB_AI_FEATURE_CLIP_MAX) return OB_AI_FEATURE_CLIP_MAX;
+      }
+      if(val < OB_AI_FEATURE_CLIP_MIN) { clipped_count++; return OB_AI_FEATURE_CLIP_MIN; }
+      if(val > OB_AI_FEATURE_CLIP_MAX) { clipped_count++; return OB_AI_FEATURE_CLIP_MAX; }
       return val;
+   }
+
+   double          ClampFeature(const double val) const
+   {
+      int dummy = 0;
+      return ClampFeature(val, dummy);
    }
 
    bool            ReadBuffer(const int handle, const int buffer_idx, const int start_pos, const int count, double &dst[])
@@ -3390,9 +3753,11 @@ private:
 public:
                    CAIFeatureExtractor()
    {
-      m_tf          = PERIOD_CURRENT;
-      m_initialized = false;
-      m_last_error  = "";
+      m_tf                 = PERIOD_CURRENT;
+      m_initialized        = false;
+      m_last_error         = "";
+      m_last_clipped_count = 0;
+      m_last_drift_ratio   = 0.0;
       m_h_atr       = INVALID_HANDLE;
       m_h_ema20     = INVALID_HANDLE;
       m_h_ema50     = INVALID_HANDLE;
@@ -3461,6 +3826,8 @@ public:
    string          GetSchemaVersion() const { return OB_AI_FEATURE_SCHEMA_VERSION; }
    string          GetLastErrorText() const { return m_last_error; }
    bool            IsInitialized() const    { return m_initialized; }
+   int             GetLastClippedCount() const { return m_last_clipped_count; }
+   double          GetLastDriftRatio() const   { return m_last_drift_ratio; }
 
    // Build 24 normalized market features from closed bars (shift >= 1)
    bool            ExtractMarketFeatures(float &out_features[])
@@ -3521,7 +3888,8 @@ public:
 
       double bar_range = MathMax(rates[0].high - rates[0].low, point);
       double bb_half   = MathMax(0.5 * (bb_upper[0] - bb_lower[0]), point);
-      double spread_pts= (double)SymbolInfoInteger(_Symbol, SYMBOL_SPREAD);
+      // DEF-009: Use closed bar's historical spread to match training feature df["spread"]
+      double spread_pts= (rates[0].spread > 0) ? (double)rates[0].spread : (double)SymbolInfoInteger(_Symbol, SYMBOL_SPREAD);
       double spread_px = spread_pts * point;
 
       MqlDateTime dt;
@@ -3529,31 +3897,34 @@ public:
       double hour_rad = 2.0 * M_PI * ((double)dt.hour / 24.0);
       double h1_atr0  = MathMax(h1_atr[0], point);
 
+      int clipped = 0;
       ArrayResize(out_features, OB_AI_MARKET_FEATURE_COUNT);
-      out_features[0]  = (float)ClampFeature((rates[0].close - rates[1].close) / atr_cur);
-      out_features[1]  = (float)ClampFeature((rates[0].close - rates[3].close) / atr_cur);
-      out_features[2]  = (float)ClampFeature((rates[0].close - rates[10].close) / atr_cur);
-      out_features[3]  = (float)ClampFeature((close0 - ema20[0]) / atr_cur);
-      out_features[4]  = (float)ClampFeature((close0 - ema50[0]) / atr_cur);
-      out_features[5]  = (float)ClampFeature((close0 - ema200[0]) / atr_cur);
-      out_features[6]  = (float)ClampFeature((ema20[0] - ema50[0]) / atr_cur);
-      out_features[7]  = (float)ClampFeature((ema20[0] - ema20[3]) / (3.0 * atr_cur));
-      out_features[8]  = (float)ClampFeature((rsi[0] - 50.0) / 25.0);
-      out_features[9]  = (float)ClampFeature((adx_main[0] - 25.0) / 15.0);
-      out_features[10] = (float)ClampFeature((adx_plus[0] - adx_minus[0]) / 50.0);
-      out_features[11] = (float)ClampFeature((atr_cur / close0) * 100.0);
-      out_features[12] = (float)ClampFeature((atr_cur / atr_mean) - 1.0);
-      out_features[13] = (float)ClampFeature(((bb_upper[0] - bb_lower[0]) / close0) * 100.0);
-      out_features[14] = (float)ClampFeature((close0 - bb_mid[0]) / bb_half);
-      out_features[15] = (float)ClampFeature((bar_range / atr_cur) - 1.0);
-      out_features[16] = (float)ClampFeature((rates[0].close - rates[0].open) / bar_range);
-      out_features[17] = (float)ClampFeature((rates[0].high - MathMax(rates[0].open, rates[0].close)) / bar_range);
-      out_features[18] = (float)ClampFeature((MathMin(rates[0].open, rates[0].close) - rates[0].low) / bar_range);
-      out_features[19] = (float)ClampFeature(spread_px / atr_cur);
-      out_features[20] = (float)ClampFeature(((double)rates[0].tick_volume / vol_mean) - 1.0);
-      out_features[21] = (float)ClampFeature((h1_ema20[0] - h1_ema50[0]) / h1_atr0);
-      out_features[22] = (float)ClampFeature(MathSin(hour_rad));
-      out_features[23] = (float)ClampFeature(MathCos(hour_rad));
+      out_features[0]  = (float)ClampFeature((rates[0].close - rates[1].close) / atr_cur, clipped);
+      out_features[1]  = (float)ClampFeature((rates[0].close - rates[3].close) / atr_cur, clipped);
+      out_features[2]  = (float)ClampFeature((rates[0].close - rates[10].close) / atr_cur, clipped);
+      out_features[3]  = (float)ClampFeature((close0 - ema20[0]) / atr_cur, clipped);
+      out_features[4]  = (float)ClampFeature((close0 - ema50[0]) / atr_cur, clipped);
+      out_features[5]  = (float)ClampFeature((close0 - ema200[0]) / atr_cur, clipped);
+      out_features[6]  = (float)ClampFeature((ema20[0] - ema50[0]) / atr_cur, clipped);
+      out_features[7]  = (float)ClampFeature((ema20[0] - ema20[3]) / (3.0 * atr_cur), clipped);
+      out_features[8]  = (float)ClampFeature((rsi[0] - 50.0) / 25.0, clipped);
+      out_features[9]  = (float)ClampFeature((adx_main[0] - 25.0) / 15.0, clipped);
+      out_features[10] = (float)ClampFeature((adx_plus[0] - adx_minus[0]) / 50.0, clipped);
+      out_features[11] = (float)ClampFeature((atr_cur / close0) * 100.0, clipped);
+      out_features[12] = (float)ClampFeature((atr_cur / atr_mean) - 1.0, clipped);
+      out_features[13] = (float)ClampFeature(((bb_upper[0] - bb_lower[0]) / close0) * 100.0, clipped);
+      out_features[14] = (float)ClampFeature((close0 - bb_mid[0]) / bb_half, clipped);
+      out_features[15] = (float)ClampFeature((bar_range / atr_cur) - 1.0, clipped);
+      out_features[16] = (float)ClampFeature((rates[0].close - rates[0].open) / bar_range, clipped);
+      out_features[17] = (float)ClampFeature((rates[0].high - MathMax(rates[0].open, rates[0].close)) / bar_range, clipped);
+      out_features[18] = (float)ClampFeature((MathMin(rates[0].open, rates[0].close) - rates[0].low) / bar_range, clipped);
+      out_features[19] = (float)ClampFeature(spread_px / atr_cur, clipped);
+      out_features[20] = (float)ClampFeature(((double)rates[0].tick_volume / vol_mean) - 1.0, clipped);
+      out_features[21] = (float)ClampFeature((h1_ema20[0] - h1_ema50[0]) / h1_atr0, clipped);
+      out_features[22] = (float)ClampFeature(MathSin(hour_rad), clipped);
+      out_features[23] = (float)ClampFeature(MathCos(hour_rad), clipped);
+      m_last_clipped_count = clipped;
+      m_last_drift_ratio   = (double)clipped / (double)OB_AI_MARKET_FEATURE_COUNT;
 
       for(int i = 0; i < OB_AI_MARKET_FEATURE_COUNT; i++)
       {
@@ -4136,12 +4507,40 @@ private:
    AIStatusInfo        m_status_info;
    bool                m_onnx_required;
    datetime            m_last_bar_time;
+   double              m_feature_drift_ema;
+   double              m_confidence_ema;
+   int                 m_eval_count;
+
+   void                ResolveSpecForKey(const string model_key,
+                                         const string fallback_prefix,
+                                         const string explicit_sha,
+                                         string &out_path,
+                                         string &out_version,
+                                         string &out_sha) const
+   {
+      out_path    = CONNXModelRunner::ResolveSymbolModelPath(fallback_prefix, _Symbol);
+      out_version = "1.0.0";
+      out_sha     = explicit_sha;
+
+      string mf_file = "", mf_ver = "1.0.0", mf_sha = "";
+      if(CONNXModelRunner::ResolveManifestModelSpec(model_key, _Symbol, mf_file, mf_ver, mf_sha))
+      {
+         if(CONNXModelRunner::ModelFileExists(mf_file))
+            out_path = mf_file;
+         out_version = mf_ver;
+         if(StringLen(out_sha) == 0 && StringLen(mf_sha) > 0 && out_path == mf_file)
+            out_sha = mf_sha;
+      }
+   }
 
 public:
                        CAIManager()
    {
-      m_onnx_required = true;
-      m_last_bar_time = 0;
+      m_onnx_required     = true;
+      m_last_bar_time     = 0;
+      m_feature_drift_ema = 0.0;
+      m_confidence_ema    = 0.0;
+      m_eval_count        = 0;
       m_status_info.Reset();
    }
 
@@ -4157,13 +4556,17 @@ public:
       m_status_info.Reset();
 
       bool feat_ok = m_features.Init(tf);
-      string dir_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_direction", _Symbol);
-      string reg_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_regime", _Symbol);
-      string rec_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_recovery", _Symbol);
-      bool dir_ok  = m_direction.Init(dir_path, "", "1.0.0", onnx_required,
+      string dir_path = "", dir_ver = "1.0.0", dir_sha = "";
+      string reg_path = "", reg_ver = "1.0.0", reg_sha = "";
+      string rec_path = "", rec_ver = "1.0.0", rec_sha = "";
+      ResolveSpecForKey("direction", "Models/ob_maat_direction", "", dir_path, dir_ver, dir_sha);
+      ResolveSpecForKey("regime",    "Models/ob_maat_regime",    "", reg_path, reg_ver, reg_sha);
+      ResolveSpecForKey("recovery",  "Models/ob_maat_recovery",  "", rec_path, rec_ver, rec_sha);
+
+      bool dir_ok  = m_direction.Init(dir_path, dir_sha, dir_ver, onnx_required,
                                       CONNXModelRunner::ResolveCalibrationTemperature("direction_temperature", _Symbol));
-      bool reg_ok  = m_regime.Init(reg_path, "", "1.0.0", false);
-      bool rec_ok  = m_recovery.Init(rec_path, "", "1.0.0", false);
+      bool reg_ok  = m_regime.Init(reg_path, reg_sha, reg_ver, false);
+      bool rec_ok  = m_recovery.Init(rec_path, rec_sha, rec_ver, false);
 
       RefreshStatus();
       if(!feat_ok)
@@ -4191,13 +4594,17 @@ public:
    bool                ReloadModels(const string dir_sha256 = "", const string reg_sha256 = "")
    {
       m_last_bar_time = 0;
-      string dir_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_direction", _Symbol);
-      string reg_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_regime", _Symbol);
-      string rec_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_recovery", _Symbol);
-      bool dir_ok = m_direction.Init(dir_path, dir_sha256, "1.0.0", m_onnx_required,
+      string dir_path = "", dir_ver = "1.0.0", dir_sha = "";
+      string reg_path = "", reg_ver = "1.0.0", reg_sha = "";
+      string rec_path = "", rec_ver = "1.0.0", rec_sha = "";
+      ResolveSpecForKey("direction", "Models/ob_maat_direction", dir_sha256, dir_path, dir_ver, dir_sha);
+      ResolveSpecForKey("regime",    "Models/ob_maat_regime",    reg_sha256, reg_path, reg_ver, reg_sha);
+      ResolveSpecForKey("recovery",  "Models/ob_maat_recovery",  "",         rec_path, rec_ver, rec_sha);
+
+      bool dir_ok = m_direction.Init(dir_path, dir_sha, dir_ver, m_onnx_required,
                                      CONNXModelRunner::ResolveCalibrationTemperature("direction_temperature", _Symbol));
-      bool reg_ok = m_regime.Init(reg_path, reg_sha256, "1.0.0", false);
-      bool rec_ok = m_recovery.Init(rec_path, "", "1.0.0", false);
+      bool reg_ok = m_regime.Init(reg_path, reg_sha, reg_ver, false);
+      bool rec_ok = m_recovery.Init(rec_path, rec_sha, rec_ver, false);
 
       RefreshStatus();
       if(m_onnx_required && !dir_ok)
@@ -4232,10 +4639,19 @@ public:
          float mkt_feat[];
          if(m_features.ExtractMarketFeatures(mkt_feat))
          {
+            const double cur_drift = m_features.GetLastDriftRatio();
+            m_feature_drift_ema = (m_eval_count == 0) ? cur_drift : (0.95 * m_feature_drift_ema + 0.05 * cur_drift);
             if(m_direction.GetStatus() == STATUS_ACTIVE)
-               m_direction.Evaluate(bar_time, mkt_feat, force_event);
+            {
+               if(m_direction.Evaluate(bar_time, mkt_feat, force_event))
+               {
+                  const double cur_margin = m_direction.GetEdgeMargin();
+                  m_confidence_ema = (m_eval_count == 0) ? cur_margin : (0.95 * m_confidence_ema + 0.05 * cur_margin);
+               }
+            }
             if(m_regime.GetStatus() == STATUS_ACTIVE)
                m_regime.Evaluate(bar_time, mkt_feat, force_event);
+            m_eval_count++;
          }
 
          if(m_recovery.GetStatus() == STATUS_ACTIVE)
@@ -4271,6 +4687,9 @@ public:
    }
 
    AIStatusInfo        GetStatusInfo() const { return m_status_info; }
+   double              GetFeatureDriftEMA() const { return m_feature_drift_ema; }
+   double              GetConfidenceEMA() const   { return m_confidence_ema; }
+   bool                IsDriftWarning() const     { return (m_eval_count >= 20 && (m_feature_drift_ema > 0.15 || m_confidence_ema < 0.04)); }
    bool                IsMandatoryMissingOrError() const
    {
       return (m_onnx_required && m_status_info.status != STATUS_ACTIVE);
@@ -4311,6 +4730,7 @@ private:
    int               m_bars_m5;
    int               m_bars_h1;
    int               m_horizon;
+   ENUM_TIMEFRAMES   m_entry_tf;
    string            m_python_path;
    string            m_train_script;
    string            m_dir_file;
@@ -4519,6 +4939,7 @@ public:
       m_bars_m5           = 20000;
       m_bars_h1           = 2500;
       m_horizon           = 6;
+      m_entry_tf          = PERIOD_M5;
       m_python_path       = "python";
       m_train_script      = "Training\\train_watcher.py";
       m_dir_file          = "";
@@ -4531,12 +4952,14 @@ public:
 
    void              Configure(const int m5_bars = 20000, const int h1_bars = 2500,
                                const int horizon = 6, const int timeout_sec = 120,
-                               const string python_path = "", const string script_path = "")
+                               const string python_path = "", const string script_path = "",
+                               const ENUM_TIMEFRAMES entry_tf = PERIOD_M5)
    {
       m_bars_m5     = MathMax(500, m5_bars);
       m_bars_h1     = MathMax(100, h1_bars);
       m_horizon     = MathMax(1, horizon);
       m_timeout_sec = MathMax(15, timeout_sec);
+      m_entry_tf    = (entry_tf == PERIOD_CURRENT) ? Period() : entry_tf;
       if(StringLen(python_path) > 0)
          m_python_path = python_path;
       if(StringLen(script_path) > 0)
@@ -4574,7 +4997,7 @@ public:
       m_last_error  = "";
 
       int m5_count = 0, h1_count = 0;
-      if(!ExportRatesCSV(OB_TRAIN_M5_CSV, PERIOD_M5, m_bars_m5, m5_count))
+      if(!ExportRatesCSV(OB_TRAIN_M5_CSV, m_entry_tf, m_bars_m5, m5_count))
       {
          m_status      = TRAIN_ERROR;
          m_status_text = "Export M5 failed";
@@ -4911,6 +5334,72 @@ public:
       m_cached_base.Reset();
    }
 
+   int GetHandleCount() const
+   {
+      int c = 0;
+      if(m_adx_handle != INVALID_HANDLE)      c++;
+      if(m_ema_fast_handle != INVALID_HANDLE) c++;
+      if(m_ema_slow_handle != INVALID_HANDLE) c++;
+      if(m_atr_handle != INVALID_HANDLE)      c++;
+      return c;
+   }
+
+   //--- Shared lightweight Wilder ATR(14) on closed bars [1..] from series MqlRates
+   static double ComputeWilderATR(const MqlRates &rates[], const int total_bars, const int period = 14)
+   {
+      if(total_bars < period + 2)
+         return 0.0;
+
+      const int oldest = total_bars - 2;
+      double sum_tr = 0.0;
+      for(int k = oldest; k > oldest - period; k--)
+      {
+         const double hl = rates[k].high - rates[k].low;
+         const double hc = MathAbs(rates[k].high - rates[k + 1].close);
+         const double lc = MathAbs(rates[k].low  - rates[k + 1].close);
+         sum_tr += MathMax(hl, MathMax(hc, lc));
+      }
+      double atr = sum_tr / (double)period;
+
+      for(int k = oldest - period; k >= 1; k--)
+      {
+         const double hl = rates[k].high - rates[k].low;
+         const double hc = MathAbs(rates[k].high - rates[k + 1].close);
+         const double lc = MathAbs(rates[k].low  - rates[k + 1].close);
+         const double tr = MathMax(hl, MathMax(hc, lc));
+         atr = (atr * (double)(period - 1) + tr) / (double)period;
+      }
+      return atr;
+   }
+
+   //--- Shared lightweight EMA on closed bars [1..] from series MqlRates (returns bar[1] and bar[shift_out])
+   static bool ComputeEMA(const MqlRates &rates[], const int total_bars, const int period,
+                          double &out_bar1, double &out_bar_shift, const int shift_idx = 3)
+   {
+      out_bar1 = 0.0;
+      out_bar_shift = 0.0;
+      if(total_bars < period + shift_idx + 2 || period <= 0)
+         return false;
+
+      const int oldest = total_bars - 1;
+      double sum = 0.0;
+      for(int k = oldest; k > oldest - period; k--)
+         sum += rates[k].close;
+
+      double ema = sum / (double)period;
+      const double alpha = 2.0 / ((double)period + 1.0);
+
+      for(int k = oldest - period; k >= 1; k--)
+      {
+         ema = alpha * rates[k].close + (1.0 - alpha) * ema;
+         if(k == shift_idx)
+            out_bar_shift = ema;
+         if(k == 1)
+            out_bar1 = ema;
+      }
+      return (out_bar1 > 0.0);
+   }
+
    bool Evaluate(const SymbolSpecInfo &spec,
                  const AssetProfileConfig &profile,
                  const AIStatusInfo &ai,
@@ -5093,7 +5582,8 @@ public:
       {
          out.raw_regime = REGIME_SIDEWAY;
       }
-      else if(ai.status == STATUS_ACTIVE && ai.ai_regime != REGIME_UNKNOWN && ai.ai_regime != REGIME_ABNORMAL)
+      else if(ai.status == STATUS_ACTIVE && ai.prob_margin >= OB_AI_MIN_EDGE_MARGIN &&
+              ai.ai_regime != REGIME_UNKNOWN && ai.ai_regime != REGIME_ABNORMAL)
       {
          // Advisory AI tie-breaker when indicators are transitional
          out.raw_regime = ai.ai_regime;
@@ -5264,9 +5754,9 @@ private:
    {
       for(int i = 0; i < 5; i++)
       {
-         if(m_tf[i].ema_fast != INVALID_HANDLE) { IndicatorRelease(m_tf[i].ema_fast); m_tf[i].ema_fast = INVALID_HANDLE; }
-         if(m_tf[i].ema_slow != INVALID_HANDLE) { IndicatorRelease(m_tf[i].ema_slow); m_tf[i].ema_slow = INVALID_HANDLE; }
-         if(m_tf[i].atr      != INVALID_HANDLE) { IndicatorRelease(m_tf[i].atr);      m_tf[i].atr      = INVALID_HANDLE; }
+         m_tf[i].ema_fast = INVALID_HANDLE;
+         m_tf[i].ema_slow = INVALID_HANDLE;
+         m_tf[i].atr      = INVALID_HANDLE;
          m_cached_bar_time[i] = 0;
          m_cached_ctx[i].Reset(m_tf[i].tf);
       }
@@ -5276,13 +5766,6 @@ private:
    {
       out.Reset(m_tf[idx].tf);
 
-      if(m_tf[idx].ema_fast == INVALID_HANDLE ||
-         m_tf[idx].ema_slow == INVALID_HANDLE ||
-         m_tf[idx].atr      == INVALID_HANDLE)
-      {
-         return false;
-      }
-
       const datetime cur_bar = iTime(_Symbol, m_tf[idx].tf, 0);
       if(cur_bar > 0 && cur_bar == m_cached_bar_time[idx] && m_cached_ctx[idx].has_history)
       {
@@ -5290,48 +5773,41 @@ private:
          return true;
       }
 
-      const int min_bars = 55;
-      if(min_bars > OB_MAX_INDICATOR_BARS)
+      const int bars_needed = 120;
+      if(bars_needed > OB_MAX_INDICATOR_BARS)
          return false;
 
-      if(Bars(_Symbol, m_tf[idx].tf) < min_bars ||
-         BarsCalculated(m_tf[idx].ema_fast) < min_bars ||
-         BarsCalculated(m_tf[idx].ema_slow) < min_bars ||
-         BarsCalculated(m_tf[idx].atr) < min_bars)
+      if(Bars(_Symbol, m_tf[idx].tf) < 60)
+         return false;
+
+      MqlRates rates[];
+      ArraySetAsSeries(rates, true);
+      const int copied = CopyRates(_Symbol, m_tf[idx].tf, 0, bars_needed, rates);
+      if(copied < 60)
+         return false;
+
+      double ema_f1 = 0.0, ema_f3 = 0.0, ema_s1 = 0.0, ema_s3 = 0.0;
+      if(!CRegimeEngine::ComputeEMA(rates, copied, 20, ema_f1, ema_f3, 3) ||
+         !CRegimeEngine::ComputeEMA(rates, copied, 50, ema_s1, ema_s3, 3))
       {
          return false;
       }
 
-      MqlRates rates[];
-      double ema_f[], ema_s[], atr_b[];
-      ArraySetAsSeries(rates, true);
-      ArraySetAsSeries(ema_f, true);
-      ArraySetAsSeries(ema_s, true);
-      ArraySetAsSeries(atr_b, true);
-
-      if(CopyRates(_Symbol, m_tf[idx].tf, 0, 5, rates) < 5)
-         return false;
-      if(CopyBuffer(m_tf[idx].ema_fast, 0, 0, 5, ema_f) < 5)
-         return false;
-      if(CopyBuffer(m_tf[idx].ema_slow, 0, 0, 5, ema_s) < 5)
-         return false;
-      if(CopyBuffer(m_tf[idx].atr, 0, 0, 5, atr_b) < 5)
-         return false;
-
-      if(atr_b[1] <= 0.0)
+      const double atr_val = CRegimeEngine::ComputeWilderATR(rates, copied, 14);
+      if(atr_val <= 0.0)
          return false;
 
       out.has_history = true;
       out.close_price = rates[1].close;
-      out.ema_fast    = ema_f[1];
-      out.ema_slow    = ema_s[1];
-      out.atr_price   = atr_b[1];
-      out.slope_atr   = (ema_f[1] - ema_f[3]) / (2.0 * atr_b[1]);
+      out.ema_fast    = ema_f1;
+      out.ema_slow    = ema_s1;
+      out.atr_price   = atr_val;
+      out.slope_atr   = (ema_f1 - ema_f3) / (2.0 * atr_val);
       out.bar_time    = rates[1].time;
 
-      if(out.close_price > out.ema_fast && out.ema_fast > out.ema_slow && out.slope_atr > 0.02)
+      if(out.close_price > out.ema_fast && out.ema_fast > out.ema_slow && out.slope_atr > 0.01)
          out.bias = DIR_BUY;
-      else if(out.close_price < out.ema_fast && out.ema_fast < out.ema_slow && out.slope_atr < -0.02)
+      else if(out.close_price < out.ema_fast && out.ema_fast < out.ema_slow && out.slope_atr < -0.01)
          out.bias = DIR_SELL;
       else
          out.bias = DIR_NONE;
@@ -5367,23 +5843,10 @@ public:
    bool Init()
    {
       Deinit();
-      for(int i = 0; i < 5; i++)
-      {
-         // Strictly _Symbol only
-         m_tf[i].ema_fast = iMA(_Symbol, m_tf[i].tf, 20, 0, MODE_EMA, PRICE_CLOSE);
-         m_tf[i].ema_slow = iMA(_Symbol, m_tf[i].tf, 50, 0, MODE_EMA, PRICE_CLOSE);
-         m_tf[i].atr      = iATR(_Symbol, m_tf[i].tf, 14);
-
-         if(m_tf[i].ema_fast == INVALID_HANDLE ||
-            m_tf[i].ema_slow == INVALID_HANDLE ||
-            m_tf[i].atr      == INVALID_HANDLE)
-         {
-            ReleaseAll();
-            return false;
-         }
-      }
       return true;
    }
+
+   int GetHandleCount() const { return 0; }
 
    void Deinit()
    {
@@ -5410,35 +5873,41 @@ public:
 
       out.missing_tfs    = (missing == "") ? "NONE" : missing;
       out.all_ready      = (ok_d1 && ok_h4 && ok_h1 && ok_m15 && ok_m5);
-      out.blocks_signals = !out.all_ready;
 
-      if(!out.all_ready)
+      // Core requirement: H1 + at least one entry TF (M15 or M5). Missing D1/H4 degrades gracefully.
+      const bool core_ready = (ok_h1 && (ok_m15 || ok_m5));
+      out.blocks_signals = !core_ready;
+
+      if(!core_ready)
       {
          out.bias_label = "NO_DATA";
          return false;
       }
 
       // Weighted bias: D1(3), H4(3), H1(2), M15(1), M5(1)
-      int bull = 0, bear = 0;
-      if(out.d1.bias  == DIR_BUY)  bull += 3; else if(out.d1.bias  == DIR_SELL) bear += 3;
-      if(out.h4.bias  == DIR_BUY)  bull += 3; else if(out.h4.bias  == DIR_SELL) bear += 3;
-      if(out.h1.bias  == DIR_BUY)  bull += 2; else if(out.h1.bias  == DIR_SELL) bear += 2;
-      if(out.m15.bias == DIR_BUY)  bull += 1; else if(out.m15.bias == DIR_SELL) bear += 1;
-      if(out.m5.bias  == DIR_BUY)  bull += 1; else if(out.m5.bias  == DIR_SELL) bear += 1;
+      int bull = 0, bear = 0, max_w = 0;
+      if(ok_d1)  { max_w += 3; if(out.d1.bias  == DIR_BUY) bull += 3; else if(out.d1.bias  == DIR_SELL) bear += 3; }
+      if(ok_h4)  { max_w += 3; if(out.h4.bias  == DIR_BUY) bull += 3; else if(out.h4.bias  == DIR_SELL) bear += 3; }
+      if(ok_h1)  { max_w += 2; if(out.h1.bias  == DIR_BUY) bull += 2; else if(out.h1.bias  == DIR_SELL) bear += 2; }
+      if(ok_m15) { max_w += 1; if(out.m15.bias == DIR_BUY) bull += 1; else if(out.m15.bias == DIR_SELL) bear += 1; }
+      if(ok_m5)  { max_w += 1; if(out.m5.bias  == DIR_BUY) bull += 1; else if(out.m5.bias  == DIR_SELL) bear += 1; }
 
       out.bull_score = bull;
       out.bear_score = bear;
 
-      // Alignment: HTF (D1/H4) must not oppose, and H1+M15/M5 confirm
-      const bool htf_no_sell = (out.d1.bias != DIR_SELL && out.h4.bias != DIR_SELL);
-      const bool htf_no_buy  = (out.d1.bias != DIR_BUY  && out.h4.bias != DIR_BUY);
+      // Alignment: available HTF (D1/H4) must not oppose, and H1/M15/M5 confirm
+      const bool htf_no_sell = ((!ok_d1 || out.d1.bias != DIR_SELL) && (!ok_h4 || out.h4.bias != DIR_SELL));
+      const bool htf_no_buy  = ((!ok_d1 || out.d1.bias != DIR_BUY)  && (!ok_h4 || out.h4.bias != DIR_BUY));
+      const int  req_score   = (max_w >= 8) ? 5 : MathMax(2, (int)MathCeil((double)max_w * 0.5));
 
-      out.buy_aligned  = (htf_no_sell && bull >= 5 && (out.h1.bias == DIR_BUY  || out.m15.bias == DIR_BUY));
-      out.sell_aligned = (htf_no_buy  && bear >= 5 && (out.h1.bias == DIR_SELL || out.m15.bias == DIR_SELL));
+      out.buy_aligned  = (htf_no_sell && bull >= req_score &&
+                          (out.h1.bias == DIR_BUY  || out.m15.bias == DIR_BUY  || out.m5.bias == DIR_BUY));
+      out.sell_aligned = (htf_no_buy  && bear >= req_score &&
+                          (out.h1.bias == DIR_SELL || out.m15.bias == DIR_SELL || out.m5.bias == DIR_SELL));
 
-      if(bull >= 6 && bear <= 2)
+      if(bull >= req_score + 1 && bear <= 2)
          out.bias_label = "BULLISH";
-      else if(bear >= 6 && bull <= 2)
+      else if(bear >= req_score + 1 && bull <= 2)
          out.bias_label = "BEARISH";
       else if(bull > 0 && bear > 0)
          out.bias_label = "MIXED";
@@ -5462,33 +5931,34 @@ class CTrendStrategy
 {
 private:
    ENUM_TIMEFRAMES m_tf;
-   int             m_ema_fast_handle;
-   int             m_ema_slow_handle;
-   int             m_atr_handle;
-
    datetime        m_cached_bar_time;
    bool            m_cache_valid;
    MqlRates        m_rates[];
-   double          m_ema_f[];
-   double          m_ema_s[];
-   double          m_atr_b[];
+   int             m_copied_bars;
+   double          m_ema_f1;
+   double          m_ema_f2;
+   double          m_ema_s1;
+   double          m_atr_val;
+   string          m_last_reject_reason;
 
-   void ReleaseHandles()
+   bool Reject(const string reason)
    {
-      if(m_ema_fast_handle != INVALID_HANDLE) { IndicatorRelease(m_ema_fast_handle); m_ema_fast_handle = INVALID_HANDLE; }
-      if(m_ema_slow_handle != INVALID_HANDLE) { IndicatorRelease(m_ema_slow_handle); m_ema_slow_handle = INVALID_HANDLE; }
-      if(m_atr_handle      != INVALID_HANDLE) { IndicatorRelease(m_atr_handle);      m_atr_handle      = INVALID_HANDLE; }
+      m_last_reject_reason = reason;
+      return false;
    }
 
 public:
    CTrendStrategy()
    {
-      m_tf              = PERIOD_M15;
-      m_ema_fast_handle = INVALID_HANDLE;
-      m_ema_slow_handle = INVALID_HANDLE;
-      m_atr_handle      = INVALID_HANDLE;
-      m_cached_bar_time = 0;
-      m_cache_valid     = false;
+      m_tf                 = PERIOD_M15;
+      m_cached_bar_time    = 0;
+      m_cache_valid        = false;
+      m_copied_bars        = 0;
+      m_ema_f1             = 0.0;
+      m_ema_f2             = 0.0;
+      m_ema_s1             = 0.0;
+      m_atr_val            = 0.0;
+      m_last_reject_reason = "";
    }
 
    ~CTrendStrategy()
@@ -5500,24 +5970,18 @@ public:
    {
       Deinit();
       m_tf = tf;
-      // Strictly _Symbol only
-      m_ema_fast_handle = iMA(_Symbol, m_tf, 20, 0, MODE_EMA, PRICE_CLOSE);
-      m_ema_slow_handle = iMA(_Symbol, m_tf, 50, 0, MODE_EMA, PRICE_CLOSE);
-      m_atr_handle      = iATR(_Symbol, m_tf, 14);
-
-      if(m_ema_fast_handle == INVALID_HANDLE || m_ema_slow_handle == INVALID_HANDLE || m_atr_handle == INVALID_HANDLE)
-      {
-         ReleaseHandles();
-         return false;
-      }
       return true;
    }
 
+   int    GetHandleCount()      const { return 0; }
+   string GetLastRejectReason() const { return m_last_reject_reason; }
+
    void Deinit()
    {
-      ReleaseHandles();
-      m_cached_bar_time = 0;
-      m_cache_valid     = false;
+      m_cached_bar_time    = 0;
+      m_cache_valid        = false;
+      m_copied_bars        = 0;
+      m_last_reject_reason = "";
    }
 
    bool Evaluate(const SymbolSpecInfo &spec,
@@ -5529,36 +5993,38 @@ public:
                  StrategyCandidate &out)
    {
       out.Reset();
+      m_last_reject_reason = "";
 
       if(!spec.is_valid || spec.point <= 0.0 || !regime.data_ready || regime.is_abnormal)
-         return false;
-      if(mtf.blocks_signals || !mtf.m15.has_history || !mtf.h1.has_history)
-         return false;
-      if(regime.regime != REGIME_BULL_TREND && regime.regime != REGIME_BEAR_TREND)
-         return false;
+         return Reject("REGIME_OR_SPEC_INVALID");
+      if(mtf.blocks_signals || !mtf.h1.has_history)
+         return Reject("MTF_NOT_READY");
 
-      const int bars_needed = 25;
+      const bool high_vol_trend = (regime.regime == REGIME_HIGH_VOLATILITY && regime.adx_value >= 25.0);
+      if(regime.regime != REGIME_BULL_TREND && regime.regime != REGIME_BEAR_TREND && !high_vol_trend)
+         return Reject("REGIME_NOT_TREND");
+
+      const int bars_needed = 120;
       const datetime cur_bar = iTime(_Symbol, m_tf, 0);
       if(!m_cache_valid || cur_bar <= 0 || cur_bar != m_cached_bar_time)
       {
          m_cache_valid = false;
-         if(Bars(_Symbol, m_tf) < 55 ||
-            BarsCalculated(m_ema_fast_handle) < 55 ||
-            BarsCalculated(m_ema_slow_handle) < 55 ||
-            BarsCalculated(m_atr_handle) < 55)
-         {
-            return false;
-         }
+         if(Bars(_Symbol, m_tf) < 60)
+            return Reject("INSUFFICIENT_BARS");
 
          ArraySetAsSeries(m_rates, true);
-         ArraySetAsSeries(m_ema_f, true);
-         ArraySetAsSeries(m_ema_s, true);
-         ArraySetAsSeries(m_atr_b, true);
+         m_copied_bars = CopyRates(_Symbol, m_tf, 0, bars_needed, m_rates);
+         if(m_copied_bars < 60)
+            return Reject("COPY_RATES_FAIL");
 
-         if(CopyRates(_Symbol, m_tf, 0, bars_needed, m_rates) < bars_needed) return false;
-         if(CopyBuffer(m_ema_fast_handle, 0, 0, 10, m_ema_f) < 10)          return false;
-         if(CopyBuffer(m_ema_slow_handle, 0, 0, 10, m_ema_s) < 10)          return false;
-         if(CopyBuffer(m_atr_handle, 0, 0, 10, m_atr_b) < 10)               return false;
+         double ema_s2 = 0.0;
+         if(!CRegimeEngine::ComputeEMA(m_rates, m_copied_bars, 20, m_ema_f1, m_ema_f2, 2) ||
+            !CRegimeEngine::ComputeEMA(m_rates, m_copied_bars, 50, m_ema_s1, ema_s2, 2))
+            return Reject("EMA_CALC_FAIL");
+
+         m_atr_val = CRegimeEngine::ComputeWilderATR(m_rates, m_copied_bars, 14);
+         if(m_atr_val <= 0.0)
+            return Reject("ATR_ZERO");
 
          if(cur_bar > 0)
          {
@@ -5567,27 +6033,33 @@ public:
          }
       }
 
-      const double atr = m_atr_b[1];
+      const double atr = m_atr_val;
       if(atr <= 0.0)
-         return false;
+         return Reject("ATR_ZERO");
 
       const double range1 = m_rates[1].high - m_rates[1].low;
       const double body1  = MathAbs(m_rates[1].close - m_rates[1].open);
       if(range1 <= 0.0)
-         return false;
+         return Reject("ZERO_RANGE");
 
-      const double sl_mult = (profile.default_sl_atr_mult > 0.5) ? profile.default_sl_atr_mult : 1.5;
+      const double base_sl_mult = (profile.default_sl_atr_mult > 0.5) ? profile.default_sl_atr_mult : 1.5;
+      const double sl_mult = high_vol_trend ? (base_sl_mult * 1.25) : base_sl_mult;
       const double tp_mult = (profile.default_tp_atr_mult > 1.0) ? profile.default_tp_atr_mult : 2.5;
       const double min_r   = MathMax(1.8, profile.min_expected_r);
       const double spread_pts = (ask > bid && spec.point > 0.0) ? ((ask - bid) / spec.point) : 0.0;
 
+      const bool bull_regime = (regime.regime == REGIME_BULL_TREND ||
+                                (high_vol_trend && regime.ema_fast > regime.ema_slow && regime.plus_di > regime.minus_di));
+      const bool bear_regime = (regime.regime == REGIME_BEAR_TREND ||
+                                (high_vol_trend && regime.ema_fast < regime.ema_slow && regime.minus_di > regime.plus_di));
+
       // BUY: Bull regime + MTF aligned + pullback into EMA20/50 zone + bullish resumption
-      if(regime.regime == REGIME_BULL_TREND && mtf.buy_aligned && m_ema_f[1] > m_ema_s[1])
+      if(bull_regime && mtf.buy_aligned && m_ema_f1 > m_ema_s1)
       {
-         const bool pulled_back = (m_rates[1].low <= m_ema_f[1] + 0.25 * atr || m_rates[2].low <= m_ema_f[2] + 0.25 * atr) &&
-                                  (m_rates[1].low >= m_ema_s[1] - 0.50 * atr);
+         const bool pulled_back = (m_rates[1].low <= m_ema_f1 + 0.25 * atr || m_rates[2].low <= m_ema_f2 + 0.25 * atr) &&
+                                  (m_rates[1].low >= m_ema_s1 - 0.50 * atr);
          const bool resumed     = (m_rates[1].close > m_rates[1].open) &&
-                                  (m_rates[1].close > m_ema_f[1]) &&
+                                  (m_rates[1].close > m_ema_f1) &&
                                   (body1 >= 0.35 * range1);
 
          if(pulled_back && resumed)
@@ -5602,11 +6074,11 @@ public:
             const double sl       = NormalizeDouble(MathMin(sl_atr, MathMax(sl_swing, entry - 2.5 * atr)), spec.digits);
             const double risk     = entry - sl;
             if(risk <= spec.point)
-               return false;
+               return Reject("RISK_TOO_SMALL");
 
             const double tp_dist  = MathMax(tp_mult * atr, min_r * risk);
             if(spread_pts > 0.0 && (tp_dist / spec.point) < 3.0 * spread_pts)
-               return false;
+               return Reject("TP_BELOW_3X_SPREAD");
             const double tp       = NormalizeDouble(entry + tp_dist, spec.digits);
 
             out.direction     = DIR_BUY;
@@ -5615,22 +6087,24 @@ public:
             out.stop_loss     = sl;
             out.take_profit   = tp;
             out.expected_r    = (tp - entry) / risk;
-            out.score         = 66.0 + MathMin(14.0, (regime.adx_value - 22.0) * 0.6) + (mtf.bull_score >= 8 ? 6.0 : 0.0);
+            out.score         = 66.0 + MathMin(14.0, MathMax(0.0, regime.adx_value - 22.0) * 0.6) + (mtf.bull_score >= 8 ? 6.0 : 0.0);
             out.rationale     = StringFormat("Bull trend pullback to EMA20/50; ADX=%.1f; MTF=%s", regime.adx_value, mtf.bias_label);
             out.invalidation  = StringFormat("Close below %.5f (pullback swing low)", sl);
             out.bar_time      = m_rates[1].time;
             out.is_valid      = (out.expected_r >= min_r);
+            if(!out.is_valid) m_last_reject_reason = "EXP_R_LOW";
             return out.is_valid;
          }
+         return Reject("NO_PULLBACK_OR_RESUME");
       }
 
       // SELL: Bear regime + MTF aligned + pullback into EMA20/50 zone + bearish resumption
-      if(regime.regime == REGIME_BEAR_TREND && mtf.sell_aligned && m_ema_f[1] < m_ema_s[1])
+      if(bear_regime && mtf.sell_aligned && m_ema_f1 < m_ema_s1)
       {
-         const bool pulled_back = (m_rates[1].high >= m_ema_f[1] - 0.25 * atr || m_rates[2].high >= m_ema_f[2] - 0.25 * atr) &&
-                                  (m_rates[1].high <= m_ema_s[1] + 0.50 * atr);
+         const bool pulled_back = (m_rates[1].high >= m_ema_f1 - 0.25 * atr || m_rates[2].high >= m_ema_f2 - 0.25 * atr) &&
+                                  (m_rates[1].high <= m_ema_s1 + 0.50 * atr);
          const bool resumed     = (m_rates[1].close < m_rates[1].open) &&
-                                  (m_rates[1].close < m_ema_f[1]) &&
+                                  (m_rates[1].close < m_ema_f1) &&
                                   (body1 >= 0.35 * range1);
 
          if(pulled_back && resumed)
@@ -5645,11 +6119,11 @@ public:
             const double sl       = NormalizeDouble(MathMax(sl_atr, MathMin(sl_swing, entry + 2.5 * atr)), spec.digits);
             const double risk     = sl - entry;
             if(risk <= spec.point)
-               return false;
+               return Reject("RISK_TOO_SMALL");
 
             const double tp_dist  = MathMax(tp_mult * atr, min_r * risk);
             if(spread_pts > 0.0 && (tp_dist / spec.point) < 3.0 * spread_pts)
-               return false;
+               return Reject("TP_BELOW_3X_SPREAD");
             const double tp       = NormalizeDouble(entry - tp_dist, spec.digits);
 
             out.direction     = DIR_SELL;
@@ -5658,16 +6132,18 @@ public:
             out.stop_loss     = sl;
             out.take_profit   = tp;
             out.expected_r    = (entry - tp) / risk;
-            out.score         = 66.0 + MathMin(14.0, (regime.adx_value - 22.0) * 0.6) + (mtf.bear_score >= 8 ? 6.0 : 0.0);
+            out.score         = 66.0 + MathMin(14.0, MathMax(0.0, regime.adx_value - 22.0) * 0.6) + (mtf.bear_score >= 8 ? 6.0 : 0.0);
             out.rationale     = StringFormat("Bear trend pullback to EMA20/50; ADX=%.1f; MTF=%s", regime.adx_value, mtf.bias_label);
             out.invalidation  = StringFormat("Close above %.5f (pullback swing high)", sl);
             out.bar_time      = m_rates[1].time;
             out.is_valid      = (out.expected_r >= min_r);
+            if(!out.is_valid) m_last_reject_reason = "EXP_R_LOW";
             return out.is_valid;
          }
+         return Reject("NO_PULLBACK_OR_RESUME");
       }
 
-      return false;
+      return Reject("MTF_OR_EMA_NOT_ALIGNED");
    }
 };
 //=== END BUNDLED: Include/Strategy/Trend.mqh ===
@@ -5685,7 +6161,6 @@ class CMeanReversionStrategy
 private:
    ENUM_TIMEFRAMES m_tf;
    int             m_bands_handle;
-   int             m_atr_handle;
 
    datetime        m_cached_bar_time;
    bool            m_cache_valid;
@@ -5693,22 +6168,29 @@ private:
    double          m_bb_mid[];
    double          m_bb_upper[];
    double          m_bb_lower[];
-   double          m_atr_b[];
+   double          m_atr_val;
+   string          m_last_reject_reason;
 
    void ReleaseHandles()
    {
       if(m_bands_handle != INVALID_HANDLE) { IndicatorRelease(m_bands_handle); m_bands_handle = INVALID_HANDLE; }
-      if(m_atr_handle   != INVALID_HANDLE) { IndicatorRelease(m_atr_handle);   m_atr_handle   = INVALID_HANDLE; }
+   }
+
+   bool Reject(const string reason)
+   {
+      m_last_reject_reason = reason;
+      return false;
    }
 
 public:
    CMeanReversionStrategy()
    {
-      m_tf              = PERIOD_M15;
-      m_bands_handle    = INVALID_HANDLE;
-      m_atr_handle      = INVALID_HANDLE;
-      m_cached_bar_time = 0;
-      m_cache_valid     = false;
+      m_tf                 = PERIOD_M15;
+      m_bands_handle       = INVALID_HANDLE;
+      m_cached_bar_time    = 0;
+      m_cache_valid        = false;
+      m_atr_val            = 0.0;
+      m_last_reject_reason = "";
    }
 
    ~CMeanReversionStrategy()
@@ -5722,21 +6204,21 @@ public:
       m_tf = tf;
       // Strictly _Symbol only
       m_bands_handle = iBands(_Symbol, m_tf, 20, 0, 2.0, PRICE_CLOSE);
-      m_atr_handle   = iATR(_Symbol, m_tf, 14);
-
-      if(m_bands_handle == INVALID_HANDLE || m_atr_handle == INVALID_HANDLE)
-      {
-         ReleaseHandles();
+      if(m_bands_handle == INVALID_HANDLE)
          return false;
-      }
       return true;
    }
+
+   int    GetHandleCount()      const { return (m_bands_handle != INVALID_HANDLE) ? 1 : 0; }
+   string GetLastRejectReason() const { return m_last_reject_reason; }
 
    void Deinit()
    {
       ReleaseHandles();
-      m_cached_bar_time = 0;
-      m_cache_valid     = false;
+      m_cached_bar_time    = 0;
+      m_cache_valid        = false;
+      m_atr_val            = 0.0;
+      m_last_reject_reason = "";
    }
 
    bool Evaluate(const SymbolSpecInfo &spec,
@@ -5748,37 +6230,38 @@ public:
                  StrategyCandidate &out)
    {
       out.Reset();
+      m_last_reject_reason = "";
 
       // Strictly validated range only
       if(!spec.is_valid || spec.point <= 0.0 || !regime.data_ready || regime.is_abnormal)
-         return false;
-      if(mtf.blocks_signals || !mtf.m15.has_history)
-         return false;
+         return Reject("REGIME_OR_SPEC_INVALID");
+      if(mtf.blocks_signals || !mtf.h1.has_history)
+         return Reject("MTF_NOT_READY");
       if(regime.regime != REGIME_SIDEWAY || regime.adx_value >= 22.0 || regime.range_compression_ratio > 1.25)
-         return false;
+         return Reject("NOT_SIDEWAY_RANGE");
 
+      const int bars_needed = 35;
       const datetime cur_bar = iTime(_Symbol, m_tf, 0);
       if(!m_cache_valid || cur_bar <= 0 || cur_bar != m_cached_bar_time)
       {
          m_cache_valid = false;
-         if(Bars(_Symbol, m_tf) < 30 ||
-            BarsCalculated(m_bands_handle) < 30 ||
-            BarsCalculated(m_atr_handle) < 30)
-         {
-            return false;
-         }
+         if(Bars(_Symbol, m_tf) < bars_needed || BarsCalculated(m_bands_handle) < 30)
+            return Reject("INSUFFICIENT_BARS");
 
          ArraySetAsSeries(m_rates, true);
          ArraySetAsSeries(m_bb_mid, true);
          ArraySetAsSeries(m_bb_upper, true);
          ArraySetAsSeries(m_bb_lower, true);
-         ArraySetAsSeries(m_atr_b, true);
 
-         if(CopyRates(_Symbol, m_tf, 0, 10, m_rates) < 10)        return false;
-         if(CopyBuffer(m_bands_handle, 0, 0, 5, m_bb_mid) < 5)     return false;
-         if(CopyBuffer(m_bands_handle, 1, 0, 5, m_bb_upper) < 5)   return false;
-         if(CopyBuffer(m_bands_handle, 2, 0, 5, m_bb_lower) < 5)   return false;
-         if(CopyBuffer(m_atr_handle, 0, 0, 5, m_atr_b) < 5)        return false;
+         const int copied = CopyRates(_Symbol, m_tf, 0, bars_needed, m_rates);
+         if(copied < bars_needed)                             return Reject("COPY_RATES_FAIL");
+         if(CopyBuffer(m_bands_handle, 0, 0, 5, m_bb_mid) < 5)   return Reject("BB_COPY_FAIL");
+         if(CopyBuffer(m_bands_handle, 1, 0, 5, m_bb_upper) < 5) return Reject("BB_COPY_FAIL");
+         if(CopyBuffer(m_bands_handle, 2, 0, 5, m_bb_lower) < 5) return Reject("BB_COPY_FAIL");
+
+         m_atr_val = CRegimeEngine::ComputeWilderATR(m_rates, copied, 14);
+         if(m_atr_val <= 0.0)
+            return Reject("ATR_ZERO");
 
          if(cur_bar > 0)
          {
@@ -5787,16 +6270,15 @@ public:
          }
       }
 
-      const double atr = m_atr_b[1];
+      const double atr = m_atr_val;
       if(atr <= 0.0)
-         return false;
+         return Reject("ATR_ZERO");
 
       const double band_width = m_bb_upper[1] - m_bb_lower[1];
       if(band_width < 1.5 * atr)
-         return false;
+         return Reject("BAND_TOO_NARROW");
 
-      const double sl_mult = MathMax(1.0, profile.default_sl_atr_mult);
-      const double min_r   = MathMax(1.8, profile.min_expected_r);
+      const double mr_min_r   = MathMin(MathMax(1.25, profile.min_expected_r), 1.25);
       const double spread_pts = (ask > bid && spec.point > 0.0) ? ((ask - bid) / spec.point) : 0.0;
 
       // BUY fade at lower band with rejection close back inside
@@ -5806,17 +6288,23 @@ public:
       {
          const double entry = ask;
          const double extreme_low = MathMin(m_rates[1].low, m_rates[2].low);
-         const double sl = NormalizeDouble(MathMin(entry - sl_mult * atr, extreme_low - 0.5 * atr), spec.digits);
-         const double tp = NormalizeDouble(m_bb_mid[1], spec.digits);
-         const double risk = entry - sl;
-         if(risk <= spec.point || tp <= entry)
-            return false;
+         const double sl_raw = MathMax(entry - 1.25 * atr, extreme_low - 0.25 * atr);
+         const double sl     = NormalizeDouble(MathMin(sl_raw, entry - 0.65 * atr), spec.digits);
+         const double risk   = entry - sl;
+         if(risk <= spec.point)
+            return Reject("RISK_TOO_SMALL");
+
+         double tp = NormalizeDouble(m_bb_mid[1], spec.digits);
+         if(tp <= entry || ((tp - entry) / risk) < mr_min_r)
+            tp = NormalizeDouble(m_bb_mid[1] + 0.35 * (m_bb_upper[1] - m_bb_mid[1]), spec.digits);
+         if(tp <= entry)
+            return Reject("TP_BELOW_ENTRY");
 
          const double exp_r = (tp - entry) / risk;
-         if(exp_r < min_r)
-            return false;
+         if(exp_r < mr_min_r)
+            return Reject("EXP_R_LOW");
          if(spread_pts > 0.0 && ((tp - entry) / spec.point) < 3.0 * spread_pts)
-            return false;
+            return Reject("TP_BELOW_3X_SPREAD");
 
          out.direction     = DIR_BUY;
          out.strategy_name = "MEAN_REVERSION";
@@ -5824,8 +6312,8 @@ public:
          out.stop_loss     = sl;
          out.take_profit   = tp;
          out.expected_r    = exp_r;
-         out.score         = 63.0 + MathMin(12.0, (22.0 - regime.adx_value) * 0.8) + MathMin(6.0, (exp_r - 1.2) * 5.0);
-         out.rationale     = StringFormat("Validated SIDEWAY range (ADX=%.1f); lower BB rejection toward mid", regime.adx_value);
+         out.score         = 64.0 + MathMin(12.0, (22.0 - regime.adx_value) * 0.8) + MathMin(6.0, MathMax(0.0, exp_r - 1.2) * 5.0);
+         out.rationale     = StringFormat("Validated SIDEWAY range (ADX=%.1f); lower BB rejection toward mid/upper", regime.adx_value);
          out.invalidation  = StringFormat("Close below %.5f (range breakdown)", sl);
          out.bar_time      = m_rates[1].time;
          out.is_valid      = true;
@@ -5839,17 +6327,23 @@ public:
       {
          const double entry = bid;
          const double extreme_high = MathMax(m_rates[1].high, m_rates[2].high);
-         const double sl = NormalizeDouble(MathMax(entry + sl_mult * atr, extreme_high + 0.5 * atr), spec.digits);
-         const double tp = NormalizeDouble(m_bb_mid[1], spec.digits);
-         const double risk = sl - entry;
-         if(risk <= spec.point || tp >= entry)
-            return false;
+         const double sl_raw = MathMin(entry + 1.25 * atr, extreme_high + 0.25 * atr);
+         const double sl     = NormalizeDouble(MathMax(sl_raw, entry + 0.65 * atr), spec.digits);
+         const double risk   = sl - entry;
+         if(risk <= spec.point)
+            return Reject("RISK_TOO_SMALL");
+
+         double tp = NormalizeDouble(m_bb_mid[1], spec.digits);
+         if(tp >= entry || ((entry - tp) / risk) < mr_min_r)
+            tp = NormalizeDouble(m_bb_mid[1] - 0.35 * (m_bb_mid[1] - m_bb_lower[1]), spec.digits);
+         if(tp >= entry)
+            return Reject("TP_ABOVE_ENTRY");
 
          const double exp_r = (entry - tp) / risk;
-         if(exp_r < min_r)
-            return false;
+         if(exp_r < mr_min_r)
+            return Reject("EXP_R_LOW");
          if(spread_pts > 0.0 && ((entry - tp) / spec.point) < 3.0 * spread_pts)
-            return false;
+            return Reject("TP_BELOW_3X_SPREAD");
 
          out.direction     = DIR_SELL;
          out.strategy_name = "MEAN_REVERSION";
@@ -5857,15 +6351,15 @@ public:
          out.stop_loss     = sl;
          out.take_profit   = tp;
          out.expected_r    = exp_r;
-         out.score         = 63.0 + MathMin(12.0, (22.0 - regime.adx_value) * 0.8) + MathMin(6.0, (exp_r - 1.2) * 5.0);
-         out.rationale     = StringFormat("Validated SIDEWAY range (ADX=%.1f); upper BB rejection toward mid", regime.adx_value);
+         out.score         = 64.0 + MathMin(12.0, (22.0 - regime.adx_value) * 0.8) + MathMin(6.0, MathMax(0.0, exp_r - 1.2) * 5.0);
+         out.rationale     = StringFormat("Validated SIDEWAY range (ADX=%.1f); upper BB rejection toward mid/lower", regime.adx_value);
          out.invalidation  = StringFormat("Close above %.5f (range breakout)", sl);
          out.bar_time      = m_rates[1].time;
          out.is_valid      = true;
          return true;
       }
 
-      return false;
+      return Reject("NO_BB_REJECTION");
    }
 };
 //=== END BUNDLED: Include/Strategy/MeanReversion.mqh ===
@@ -5882,25 +6376,26 @@ class CBreakoutStrategy
 {
 private:
    ENUM_TIMEFRAMES m_tf;
-   int             m_atr_handle;
-
    datetime        m_cached_bar_time;
    bool            m_cache_valid;
    MqlRates        m_rates[];
-   double          m_atr_b[];
+   double          m_atr_val;
+   string          m_last_reject_reason;
 
-   void ReleaseHandles()
+   bool Reject(const string reason)
    {
-      if(m_atr_handle != INVALID_HANDLE) { IndicatorRelease(m_atr_handle); m_atr_handle = INVALID_HANDLE; }
+      m_last_reject_reason = reason;
+      return false;
    }
 
 public:
    CBreakoutStrategy()
    {
-      m_tf              = PERIOD_M15;
-      m_atr_handle      = INVALID_HANDLE;
-      m_cached_bar_time = 0;
-      m_cache_valid     = false;
+      m_tf                 = PERIOD_M15;
+      m_cached_bar_time    = 0;
+      m_cache_valid        = false;
+      m_atr_val            = 0.0;
+      m_last_reject_reason = "";
    }
 
    ~CBreakoutStrategy()
@@ -5911,18 +6406,19 @@ public:
    bool Init(const ENUM_TIMEFRAMES tf = PERIOD_M15)
    {
       Deinit();
-      m_tf         = tf;
-      m_atr_handle = iATR(_Symbol, m_tf, 14);
-      if(m_atr_handle == INVALID_HANDLE)
-         return false;
+      m_tf = tf;
       return true;
    }
 
+   int    GetHandleCount()      const { return 0; }
+   string GetLastRejectReason() const { return m_last_reject_reason; }
+
    void Deinit()
    {
-      ReleaseHandles();
-      m_cached_bar_time = 0;
-      m_cache_valid     = false;
+      m_cached_bar_time    = 0;
+      m_cache_valid        = false;
+      m_atr_val            = 0.0;
+      m_last_reject_reason = "";
    }
 
    bool Evaluate(const SymbolSpecInfo &spec,
@@ -5934,27 +6430,31 @@ public:
                  StrategyCandidate &out)
    {
       out.Reset();
+      m_last_reject_reason = "";
 
       if(!spec.is_valid || spec.point <= 0.0 || !regime.data_ready || regime.is_abnormal)
-         return false;
-      if(mtf.blocks_signals || !mtf.m15.has_history || !mtf.h1.has_history)
-         return false;
+         return Reject("REGIME_OR_SPEC_INVALID");
+      if(mtf.blocks_signals || !mtf.h1.has_history)
+         return Reject("MTF_NOT_READY");
       if(regime.regime == REGIME_ABNORMAL || regime.regime == REGIME_UNKNOWN)
-         return false;
+         return Reject("REGIME_BLOCKED");
 
-      const int bars_needed = 25;
+      const int bars_needed = 35;
       const datetime cur_bar = iTime(_Symbol, m_tf, 0);
       if(!m_cache_valid || cur_bar <= 0 || cur_bar != m_cached_bar_time)
       {
          m_cache_valid = false;
-         if(Bars(_Symbol, m_tf) < 30 || BarsCalculated(m_atr_handle) < 30)
-            return false;
+         if(Bars(_Symbol, m_tf) < bars_needed)
+            return Reject("INSUFFICIENT_BARS");
 
          ArraySetAsSeries(m_rates, true);
-         ArraySetAsSeries(m_atr_b, true);
+         const int copied = CopyRates(_Symbol, m_tf, 0, bars_needed, m_rates);
+         if(copied < bars_needed)
+            return Reject("COPY_RATES_FAIL");
 
-         if(CopyRates(_Symbol, m_tf, 0, bars_needed, m_rates) < bars_needed) return false;
-         if(CopyBuffer(m_atr_handle, 0, 0, 5, m_atr_b) < 5)                  return false;
+         m_atr_val = CRegimeEngine::ComputeWilderATR(m_rates, copied, 14);
+         if(m_atr_val <= 0.0)
+            return Reject("ATR_ZERO");
 
          if(cur_bar > 0)
          {
@@ -5963,9 +6463,9 @@ public:
          }
       }
 
-      const double atr = m_atr_b[1];
+      const double atr = m_atr_val;
       if(atr <= 0.0)
-         return false;
+         return Reject("ATR_ZERO");
 
       // Prior 15-bar compression box [2..16]
       double box_high = m_rates[2].high;
@@ -5976,13 +6476,14 @@ public:
          box_low  = MathMin(box_low, m_rates[i].low);
       }
 
-      const double box_height = box_high - box_low;
-      if(box_height <= 0.0 || box_height > 2.8 * atr)
-         return false; // Not compressed enough
+      const double max_box_atr = (regime.regime == REGIME_HIGH_VOLATILITY) ? 3.2 : 2.8;
+      const double box_height  = box_high - box_low;
+      if(box_height <= 0.0 || box_height > max_box_atr * atr)
+         return Reject("NO_COMPRESSION_BOX"); // Not compressed enough
 
       const double bar_range = m_rates[1].high - m_rates[1].low;
       if(bar_range < 1.05 * atr)
-         return false; // Breakout bar lacks expansion
+         return Reject("NO_EXPANSION_BAR"); // Breakout bar lacks expansion
 
       const double tp_mult = MathMax(2.0, profile.default_tp_atr_mult);
       const double min_r   = MathMax(1.8, profile.min_expected_r);
@@ -5994,7 +6495,7 @@ public:
       {
          // Do not break out directly into aligned bearish HTF (D1+H4 both SELL)
          if(mtf.d1.bias == DIR_SELL && mtf.h4.bias == DIR_SELL)
-            return false;
+            return Reject("HTF_OPPOSING_SELL");
 
          const double entry = ask;
          const double sl_box = box_low - 0.15 * atr;
@@ -6002,11 +6503,11 @@ public:
          const double sl     = NormalizeDouble(MathMax(sl_box, sl_cap), spec.digits);
          const double risk   = entry - sl;
          if(risk <= spec.point)
-            return false;
+            return Reject("RISK_TOO_SMALL");
 
          const double tp_dist = MathMax(min_r * risk, tp_mult * atr);
          if(spread_pts > 0.0 && (tp_dist / spec.point) < 3.0 * spread_pts)
-            return false;
+            return Reject("TP_BELOW_3X_SPREAD");
          const double tp = NormalizeDouble(entry + tp_dist, spec.digits);
 
          out.direction     = DIR_BUY;
@@ -6015,11 +6516,12 @@ public:
          out.stop_loss     = sl;
          out.take_profit   = tp;
          out.expected_r    = (tp - entry) / risk;
-         out.score         = 64.0 + (mtf.buy_aligned ? 8.0 : 0.0) + MathMin(8.0, (2.8 - box_height / atr) * 5.0);
+         out.score         = 65.0 + (mtf.buy_aligned ? 8.0 : 0.0) + MathMin(8.0, MathMax(0.0, max_box_atr - box_height / atr) * 5.0);
          out.rationale     = StringFormat("15-bar box compression (%.2f ATR) broken upward with expansion", box_height / atr);
          out.invalidation  = StringFormat("Close back below %.5f (failed breakout)", sl);
          out.bar_time      = m_rates[1].time;
          out.is_valid      = (out.expected_r >= min_r);
+         if(!out.is_valid) m_last_reject_reason = "EXP_R_LOW";
          return out.is_valid;
       }
 
@@ -6028,7 +6530,7 @@ public:
          (m_rates[1].high - m_rates[1].close) >= 0.65 * bar_range)
       {
          if(mtf.d1.bias == DIR_BUY && mtf.h4.bias == DIR_BUY)
-            return false;
+            return Reject("HTF_OPPOSING_BUY");
 
          const double entry = bid;
          const double sl_box = box_high + 0.15 * atr;
@@ -6036,11 +6538,11 @@ public:
          const double sl     = NormalizeDouble(MathMin(sl_box, sl_cap), spec.digits);
          const double risk   = sl - entry;
          if(risk <= spec.point)
-            return false;
+            return Reject("RISK_TOO_SMALL");
 
          const double tp_dist = MathMax(min_r * risk, tp_mult * atr);
          if(spread_pts > 0.0 && (tp_dist / spec.point) < 3.0 * spread_pts)
-            return false;
+            return Reject("TP_BELOW_3X_SPREAD");
          const double tp = NormalizeDouble(entry - tp_dist, spec.digits);
 
          out.direction     = DIR_SELL;
@@ -6049,15 +6551,16 @@ public:
          out.stop_loss     = sl;
          out.take_profit   = tp;
          out.expected_r    = (entry - tp) / risk;
-         out.score         = 64.0 + (mtf.sell_aligned ? 8.0 : 0.0) + MathMin(8.0, (2.8 - box_height / atr) * 5.0);
+         out.score         = 65.0 + (mtf.sell_aligned ? 8.0 : 0.0) + MathMin(8.0, MathMax(0.0, max_box_atr - box_height / atr) * 5.0);
          out.rationale     = StringFormat("15-bar box compression (%.2f ATR) broken downward with expansion", box_height / atr);
          out.invalidation  = StringFormat("Close back above %.5f (failed breakout)", sl);
          out.bar_time      = m_rates[1].time;
          out.is_valid      = (out.expected_r >= min_r);
+         if(!out.is_valid) m_last_reject_reason = "EXP_R_LOW";
          return out.is_valid;
       }
 
-      return false;
+      return Reject("NO_BOX_BREAK");
    }
 };
 //=== END BUNDLED: Include/Strategy/Breakout.mqh ===
@@ -6074,25 +6577,26 @@ class CStructureStrategy
 {
 private:
    ENUM_TIMEFRAMES m_tf;
-   int             m_atr_handle;
-
    datetime        m_cached_bar_time;
    bool            m_cache_valid;
    MqlRates        m_rates[];
-   double          m_atr_b[];
+   double          m_atr_val;
+   string          m_last_reject_reason;
 
-   void ReleaseHandles()
+   bool Reject(const string reason)
    {
-      if(m_atr_handle != INVALID_HANDLE) { IndicatorRelease(m_atr_handle); m_atr_handle = INVALID_HANDLE; }
+      m_last_reject_reason = reason;
+      return false;
    }
 
 public:
    CStructureStrategy()
    {
-      m_tf              = PERIOD_M15;
-      m_atr_handle      = INVALID_HANDLE;
-      m_cached_bar_time = 0;
-      m_cache_valid     = false;
+      m_tf                 = PERIOD_M15;
+      m_cached_bar_time    = 0;
+      m_cache_valid        = false;
+      m_atr_val            = 0.0;
+      m_last_reject_reason = "";
    }
 
    ~CStructureStrategy()
@@ -6103,18 +6607,19 @@ public:
    bool Init(const ENUM_TIMEFRAMES tf = PERIOD_M15)
    {
       Deinit();
-      m_tf         = tf;
-      m_atr_handle = iATR(_Symbol, m_tf, 14);
-      if(m_atr_handle == INVALID_HANDLE)
-         return false;
+      m_tf = tf;
       return true;
    }
 
+   int    GetHandleCount()      const { return 0; }
+   string GetLastRejectReason() const { return m_last_reject_reason; }
+
    void Deinit()
    {
-      ReleaseHandles();
-      m_cached_bar_time = 0;
-      m_cache_valid     = false;
+      m_cached_bar_time    = 0;
+      m_cache_valid        = false;
+      m_atr_val            = 0.0;
+      m_last_reject_reason = "";
    }
 
    bool Evaluate(const SymbolSpecInfo &spec,
@@ -6126,27 +6631,31 @@ public:
                  StrategyCandidate &out)
    {
       out.Reset();
+      m_last_reject_reason = "";
 
       if(!spec.is_valid || spec.point <= 0.0 || !regime.data_ready || regime.is_abnormal)
-         return false;
-      if(mtf.blocks_signals || !mtf.m15.has_history)
-         return false;
+         return Reject("REGIME_OR_SPEC_INVALID");
+      if(mtf.blocks_signals || !mtf.h1.has_history)
+         return Reject("MTF_NOT_READY");
       if(regime.regime == REGIME_ABNORMAL || regime.regime == REGIME_UNKNOWN)
-         return false;
+         return Reject("REGIME_BLOCKED");
 
       const int bars_needed = 50;
       const datetime cur_bar = iTime(_Symbol, m_tf, 0);
       if(!m_cache_valid || cur_bar <= 0 || cur_bar != m_cached_bar_time)
       {
          m_cache_valid = false;
-         if(Bars(_Symbol, m_tf) < bars_needed || BarsCalculated(m_atr_handle) < bars_needed)
-            return false;
+         if(Bars(_Symbol, m_tf) < bars_needed)
+            return Reject("INSUFFICIENT_BARS");
 
          ArraySetAsSeries(m_rates, true);
-         ArraySetAsSeries(m_atr_b, true);
+         const int copied = CopyRates(_Symbol, m_tf, 0, bars_needed, m_rates);
+         if(copied < bars_needed)
+            return Reject("COPY_RATES_FAIL");
 
-         if(CopyRates(_Symbol, m_tf, 0, bars_needed, m_rates) < bars_needed) return false;
-         if(CopyBuffer(m_atr_handle, 0, 0, 5, m_atr_b) < 5)                  return false;
+         m_atr_val = CRegimeEngine::ComputeWilderATR(m_rates, copied, 14);
+         if(m_atr_val <= 0.0)
+            return Reject("ATR_ZERO");
 
          if(cur_bar > 0)
          {
@@ -6155,9 +6664,9 @@ public:
          }
       }
 
-      const double atr = m_atr_b[1];
+      const double atr = m_atr_val;
       if(atr <= 0.0)
-         return false;
+         return Reject("ATR_ZERO");
 
       const double min_r      = MathMax(1.8, profile.min_expected_r);
       const double spread_pts = (ask > bid && spec.point > 0.0) ? ((ask - bid) / spec.point) : 0.0;
@@ -6189,7 +6698,7 @@ public:
       }
 
       if(last_swing_high <= 0.0 || last_swing_low <= 0.0)
-         return false;
+         return Reject("NO_SWING_FOUND");
 
       // Detect recent FVG (bars 1..5)
       bool has_bull_fvg = false;
@@ -6220,11 +6729,11 @@ public:
          const double sl     = NormalizeDouble(MathMax(entry - 2.0 * atr, MathMin(entry - 1.0 * atr, sl_ref)), spec.digits);
          const double risk   = entry - sl;
          if(risk <= spec.point)
-            return false;
+            return Reject("RISK_TOO_SMALL");
 
          const double tp_dist = MathMax(min_r * risk, profile.default_tp_atr_mult * atr);
          if(spread_pts > 0.0 && (tp_dist / spec.point) < 3.0 * spread_pts)
-            return false;
+            return Reject("TP_BELOW_3X_SPREAD");
          const double tp = NormalizeDouble(entry + tp_dist, spec.digits);
 
          out.direction     = DIR_BUY;
@@ -6241,6 +6750,7 @@ public:
          out.invalidation  = StringFormat("Close below %.5f (swing/sweep low)", sl);
          out.bar_time      = m_rates[1].time;
          out.is_valid      = (out.expected_r >= min_r);
+         if(!out.is_valid) m_last_reject_reason = "EXP_R_LOW";
          return out.is_valid;
       }
 
@@ -6260,11 +6770,11 @@ public:
          const double sl     = NormalizeDouble(MathMin(entry + 2.0 * atr, MathMax(entry + 1.0 * atr, sl_ref)), spec.digits);
          const double risk   = sl - entry;
          if(risk <= spec.point)
-            return false;
+            return Reject("RISK_TOO_SMALL");
 
          const double tp_dist = MathMax(min_r * risk, profile.default_tp_atr_mult * atr);
          if(spread_pts > 0.0 && (tp_dist / spec.point) < 3.0 * spread_pts)
-            return false;
+            return Reject("TP_BELOW_3X_SPREAD");
          const double tp = NormalizeDouble(entry - tp_dist, spec.digits);
 
          out.direction     = DIR_SELL;
@@ -6281,10 +6791,11 @@ public:
          out.invalidation  = StringFormat("Close above %.5f (swing/sweep high)", sl);
          out.bar_time      = m_rates[1].time;
          out.is_valid      = (out.expected_r >= min_r);
+         if(!out.is_valid) m_last_reject_reason = "EXP_R_LOW";
          return out.is_valid;
       }
 
-      return false;
+      return Reject("NO_STRUCTURE_SETUP");
    }
 };
 //=== END BUNDLED: Include/Strategy/Structure.mqh ===
@@ -6320,14 +6831,18 @@ private:
                           const AssetProfileConfig &profile,
                           const double spread_points,
                           StrategyCandidate &best_buy,
+                          double &best_buy_rank,
                           StrategyCandidate &best_sell,
+                          double &best_sell_rank,
                           int &buy_count,
                           int &sell_count)
    {
       if(!cand.is_valid || cand.direction == DIR_NONE || weight <= 0.0)
          return;
 
-      const double min_r = MathMax(1.8, profile.min_expected_r);
+      const double min_r = (cand.strategy_name == "MEAN_REVERSION")
+                           ? 1.25
+                           : MathMax(1.8, profile.min_expected_r);
       if(cand.expected_r < min_r)
          return;
 
@@ -6338,19 +6853,28 @@ private:
             return;
       }
 
-      cand.score = MathMax(0.0, MathMin(100.0, cand.score * weight));
+      // Use profile weight for ranking/tie-breaking and gentle score bias without locking out valid setups
+      const double weight_bias = MathMax(-4.0, MathMin(6.0, (weight - 1.0) * 12.0));
+      cand.score = MathMax(0.0, MathMin(100.0, cand.score + weight_bias));
+      const double rank_score = cand.score * weight;
 
       if(cand.direction == DIR_BUY)
       {
          buy_count++;
-         if(!best_buy.is_valid || cand.score > best_buy.score)
-            best_buy = cand;
+         if(!best_buy.is_valid || rank_score > best_buy_rank)
+         {
+            best_buy      = cand;
+            best_buy_rank = rank_score;
+         }
       }
       else if(cand.direction == DIR_SELL)
       {
          sell_count++;
-         if(!best_sell.is_valid || cand.score > best_sell.score)
-            best_sell = cand;
+         if(!best_sell.is_valid || rank_score > best_sell_rank)
+         {
+            best_sell      = cand;
+            best_sell_rank = rank_score;
+         }
       }
    }
 
@@ -6463,31 +6987,44 @@ public:
       StrategyCandidate best_buy, best_sell;
       best_buy.Reset();
       best_sell.Reset();
+      double best_buy_rank = 0.0, best_sell_rank = 0.0;
       int buy_count = 0, sell_count = 0;
 
-      ConsiderCandidate(c_trend, profile.weight_trend,     spec, profile, spread_points, best_buy, best_sell, buy_count, sell_count);
-      ConsiderCandidate(c_mr,    profile.weight_mr,        spec, profile, spread_points, best_buy, best_sell, buy_count, sell_count);
-      ConsiderCandidate(c_brk,   profile.weight_breakout,  spec, profile, spread_points, best_buy, best_sell, buy_count, sell_count);
-      ConsiderCandidate(c_str,   profile.weight_structure, spec, profile, spread_points, best_buy, best_sell, buy_count, sell_count);
+      ConsiderCandidate(c_trend, profile.weight_trend,     spec, profile, spread_points, best_buy, best_buy_rank, best_sell, best_sell_rank, buy_count, sell_count);
+      ConsiderCandidate(c_mr,    profile.weight_mr,        spec, profile, spread_points, best_buy, best_buy_rank, best_sell, best_sell_rank, buy_count, sell_count);
+      ConsiderCandidate(c_brk,   profile.weight_breakout,  spec, profile, spread_points, best_buy, best_buy_rank, best_sell, best_sell_rank, buy_count, sell_count);
+      ConsiderCandidate(c_str,   profile.weight_structure, spec, profile, spread_points, best_buy, best_buy_rank, best_sell, best_sell_rank, buy_count, sell_count);
 
       if(buy_count == 0 && sell_count == 0)
       {
-         out_signal.rationale = StringFormat("NO_SETUP in %s regime (MTF=%s)",
+         out_signal.rationale = StringFormat("NO_SETUP in %s (MTF=%s | T:%s MR:%s B:%s S:%s)",
                                              RegimeToString(m_last_regime.regime),
-                                             m_last_mtf.bias_label);
+                                             m_last_mtf.bias_label,
+                                             m_trend.GetLastRejectReason(),
+                                             m_mean_rev.GetLastRejectReason(),
+                                             m_breakout.GetLastRejectReason(),
+                                             m_structure.GetLastRejectReason());
          return false;
       }
 
       StrategyCandidate chosen;
       chosen.Reset();
-      bool has_conflict = (buy_count > 0 && sell_count > 0);
+
+      // Exempt MeanReversion range-fade from triggering a directional conflict penalty against Breakout/Structure
+      const bool dir_buy  = (c_trend.is_valid && c_trend.direction == DIR_BUY)  ||
+                            (c_brk.is_valid   && c_brk.direction   == DIR_BUY)  ||
+                            (c_str.is_valid   && c_str.direction   == DIR_BUY);
+      const bool dir_sell = (c_trend.is_valid && c_trend.direction == DIR_SELL) ||
+                            (c_brk.is_valid   && c_brk.direction   == DIR_SELL) ||
+                            (c_str.is_valid   && c_str.direction   == DIR_SELL);
+      const bool has_conflict = (dir_buy && dir_sell);
 
       if(buy_count > 0 && sell_count == 0)
          chosen = best_buy;
       else if(sell_count > 0 && buy_count == 0)
          chosen = best_sell;
       else
-         chosen = (best_buy.score >= best_sell.score) ? best_buy : best_sell;
+         chosen = (best_buy_rank >= best_sell_rank) ? best_buy : best_sell;
 
       double conf = chosen.score;
 
@@ -6545,6 +7082,7 @@ public:
       {
          out_signal.direction = chosen.direction;
          out_signal.is_valid  = false; // Observe only, not a RiskGate entry candidate
+         out_signal.rationale = StringFormat("OBSERVE (conf=%.1f): %s", conf, chosen.rationale);
          return false;
       }
 
@@ -6553,6 +7091,12 @@ public:
       return true;
    }
 
+   int              GetHandleCount()  const
+   {
+      return m_regime_engine.GetHandleCount() + m_mtf_analyzer.GetHandleCount() +
+             m_trend.GetHandleCount() + m_mean_rev.GetHandleCount() +
+             m_breakout.GetHandleCount() + m_structure.GetHandleCount();
+   }
    RegimeSnapshot   GetLastRegime()   const { return m_last_regime; }
    MTFContext       GetLastMTF()      const { return m_last_mtf; }
    ENUM_REGIME_TYPE GetRegimeType()   const { return m_last_regime.regime; }
@@ -6804,7 +7348,28 @@ struct ExposureSnapshot
 };
 
 //+------------------------------------------------------------------+
-//| CExposureManager: Tracks & Bounds Symbol+Magic Exposure          |
+//| Account-Wide Exposure Snapshot (All Symbols & Magics)            |
+//+------------------------------------------------------------------+
+struct AccountExposureSnapshot
+{
+   int    total_positions;
+   int    correlated_positions;
+   double total_gross_volume;
+   double total_open_risk_money;
+   double total_open_risk_pct;
+
+   void Reset()
+   {
+      total_positions       = 0;
+      correlated_positions  = 0;
+      total_gross_volume    = 0.0;
+      total_open_risk_money = 0.0;
+      total_open_risk_pct   = 0.0;
+   }
+};
+
+//+------------------------------------------------------------------+
+//| CExposureManager: Tracks & Bounds Symbol+Magic & Account Exposure|
 //+------------------------------------------------------------------+
 class CExposureManager
 {
@@ -6814,13 +7379,49 @@ private:
    double m_max_net_volume;
    double m_max_open_risk_pct;
 
+   int    m_acct_max_positions;
+   double m_acct_max_open_risk_pct;
+   int    m_acct_max_corr_positions;
+
+   static string ExtractBaseCurrency(const string sym)
+   {
+      if(StringLen(sym) >= 6)
+         return StringSubstr(sym, 0, 3);
+      return sym;
+   }
+
+   static string ExtractQuoteCurrency(const string sym)
+   {
+      if(StringLen(sym) >= 6)
+         return StringSubstr(sym, 3, 3);
+      return "";
+   }
+
+   static bool SymbolsShareCurrency(const string sym_a, const string sym_b)
+   {
+      if(sym_a == sym_b)
+         return true;
+      const string ba = ExtractBaseCurrency(sym_a);
+      const string qa = ExtractQuoteCurrency(sym_a);
+      const string bb = ExtractBaseCurrency(sym_b);
+      const string qb = ExtractQuoteCurrency(sym_b);
+      if(ba != "" && (ba == bb || ba == qb))
+         return true;
+      if(qa != "" && (qa == bb || qa == qb))
+         return true;
+      return false;
+   }
+
 public:
    CExposureManager()
    {
-      m_max_positions     = 6;
-      m_max_gross_volume  = 5.0;
-      m_max_net_volume    = 3.0;
-      m_max_open_risk_pct = 5.0;
+      m_max_positions           = 6;
+      m_max_gross_volume        = 5.0;
+      m_max_net_volume          = 3.0;
+      m_max_open_risk_pct       = 5.0;
+      m_acct_max_positions      = 12;
+      m_acct_max_open_risk_pct  = 10.0;
+      m_acct_max_corr_positions = 4;
    }
 
    void Configure(const int max_positions,
@@ -6832,6 +7433,58 @@ public:
       m_max_gross_volume  = MathMax(0.01, max_gross_volume);
       m_max_net_volume    = MathMax(0.01, max_net_volume);
       m_max_open_risk_pct = MathMax(0.10, max_open_risk_pct);
+   }
+
+   void ConfigureAccount(const int acct_max_positions,
+                         const double acct_max_open_risk_pct,
+                         const int acct_max_corr_positions)
+   {
+      m_acct_max_positions      = MathMax(1, acct_max_positions);
+      m_acct_max_open_risk_pct  = MathMax(0.10, acct_max_open_risk_pct);
+      m_acct_max_corr_positions = MathMax(1, acct_max_corr_positions);
+   }
+
+   void ScanAccountExposure(const double equity, AccountExposureSnapshot &out) const
+   {
+      out.Reset();
+      const int total = PositionsTotal();
+      for(int i = 0; i < total; i++)
+      {
+         const ulong ticket = PositionGetTicket(i);
+         if(ticket == 0)
+            continue;
+
+         const string sym   = PositionGetString(POSITION_SYMBOL);
+         const double vol   = PositionGetDouble(POSITION_VOLUME);
+         const double openp = PositionGetDouble(POSITION_PRICE_OPEN);
+         const double sl    = PositionGetDouble(POSITION_SL);
+         const ENUM_POSITION_TYPE ptype = (ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE);
+
+         out.total_positions++;
+         out.total_gross_volume += vol;
+         if(SymbolsShareCurrency(_Symbol, sym))
+            out.correlated_positions++;
+
+         double pos_risk = 0.0;
+         if(sl > 0.0 && vol > 0.0 && openp > 0.0)
+         {
+            const ENUM_ORDER_TYPE ot = (ptype == POSITION_TYPE_BUY) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+            double pnl = 0.0;
+            if(OrderCalcProfit(ot, sym, vol, openp, sl, pnl) && MathIsValidNumber(pnl) && pnl < 0.0)
+               pos_risk = MathAbs(pnl);
+         }
+         else if(vol > 0.0 && openp > 0.0)
+         {
+            // Conservative fallback for un-SL'd positions: 2% of notional/margin
+            double margin_req = 0.0;
+            const ENUM_ORDER_TYPE ot = (ptype == POSITION_TYPE_BUY) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+            if(OrderCalcMargin(ot, sym, vol, openp, margin_req) && MathIsValidNumber(margin_req) && margin_req > 0.0)
+               pos_risk = margin_req * 0.25;
+         }
+         out.total_open_risk_money += pos_risk;
+      }
+      if(equity > 0.0)
+         out.total_open_risk_pct = (out.total_open_risk_money / equity) * 100.0;
    }
 
    void BuildSnapshot(const PositionSummary &pos,
@@ -6895,6 +7548,30 @@ public:
          {
             out_reason = StringFormat("MAX_OPEN_RISK_EXCEEDED(%.2f%%>%.2f%%)",
                                       total_risk_pct, m_max_open_risk_pct);
+            return false;
+         }
+      }
+
+      // Account-wide exposure & correlation checks across all symbols/magics
+      AccountExposureSnapshot acct;
+      ScanAccountExposure(equity, acct);
+      if(acct.total_positions + 1 > m_acct_max_positions)
+      {
+         out_reason = StringFormat("ACCT_MAX_POSITIONS(%d/%d)", acct.total_positions, m_acct_max_positions);
+         return false;
+      }
+      if(acct.correlated_positions + 1 > m_acct_max_corr_positions)
+      {
+         out_reason = StringFormat("CORRELATED_EXPOSURE_CAP(%d/%d)", acct.correlated_positions, m_acct_max_corr_positions);
+         return false;
+      }
+      if(equity > 0.0 && add_risk_money > 0.0)
+      {
+         const double acct_risk_pct = ((acct.total_open_risk_money + add_risk_money) / equity) * 100.0;
+         if(acct_risk_pct > m_acct_max_open_risk_pct + 1e-6)
+         {
+            out_reason = StringFormat("ACCT_MAX_OPEN_RISK(%.2f%%>%.2f%%)",
+                                      acct_risk_pct, m_acct_max_open_risk_pct);
             return false;
          }
       }
@@ -7019,6 +7696,37 @@ public:
       m_state.account_peak_equity = eq;
       m_state.last_server_day_key = ComputeServerDayKey(TimeTradeServer());
       m_state.last_reset_time     = TimeTradeServer();
+   }
+
+   void RestorePersisted(const double daily_start_eq,
+                         const double daily_peak_eq,
+                         const double acct_peak_eq,
+                         const int server_day_key,
+                         const bool emergency_triggered)
+   {
+      const double eq = AccountInfoDouble(ACCOUNT_EQUITY);
+      const datetime now = TimeTradeServer();
+      const int today = ComputeServerDayKey(now);
+
+      if(acct_peak_eq > 0.0)
+         m_state.account_peak_equity = MathMax(m_state.account_peak_equity, acct_peak_eq);
+
+      if(server_day_key == today && daily_start_eq > 0.0)
+      {
+         m_state.daily_start_equity  = daily_start_eq;
+         m_state.daily_peak_equity   = MathMax(daily_peak_eq, MathMax(daily_start_eq, eq));
+         m_state.last_server_day_key = today;
+      }
+
+      if(emergency_triggered)
+      {
+         m_state.emergency_triggered = true;
+         m_state.band                = DD_EMERGENCY;
+      }
+
+      BasketSummary empty_basket;
+      empty_basket.Reset();
+      Update(empty_basket, now);
    }
 
    void ConfigureLimits(const double max_daily_dd_pct,
@@ -7203,6 +7911,18 @@ private:
    }
 
 public:
+   //--- Resolve effective max spread without clamping AUTO_HIST by manual limit
+   static double ResolveEffectiveMaxSpread(const SystemInputConfig &cfg,
+                                           const AssetProfileConfig &profile)
+   {
+      if(cfg.spread_mode == SPREAD_MODE_AUTO_HIST &&
+         profile.validated &&
+         profile.max_spread_points > 0.0)
+         return profile.max_spread_points;
+
+      return cfg.max_spread_points;
+   }
+
    //--- Deterministic evaluation for any exposure-changing operation
    static bool Evaluate(const ENUM_EXPOSURE_OP op,
                         const ENUM_SIGNAL_DIRECTION direction,
@@ -7295,9 +8015,7 @@ public:
       if(regime == REGIME_ABNORMAL)
          return Reject(out, band, "ABNORMAL_REGIME", "Market regime is ABNORMAL");
 
-      const double eff_max_spread = (profile.validated && profile.max_spread_points > 0.0)
-                                    ? MathMin(cfg.max_spread_points, profile.max_spread_points)
-                                    : cfg.max_spread_points;
+      const double eff_max_spread = ResolveEffectiveMaxSpread(cfg, profile);
       if(spread_points > eff_max_spread)
          return Reject(out, band, "ABNORMAL_SPREAD",
                        StringFormat("Spread %.1f > max %.1f", spread_points, eff_max_spread));
@@ -7366,8 +8084,18 @@ public:
          if(final_vol <= 0.0)
             return Reject(out, band, "INVALID_VOLUME", "Requested volume invalid or below SYMBOL_VOLUME_MIN");
 
-         if(stop_loss > 0.0)
-            CExposureManager::CalcMonetaryRisk(direction, final_vol, entry_price, stop_loss, risk_money);
+         if(op == EXP_OP_HEDGE_ADD || op == EXP_OP_GRID_ADD || stop_loss > 0.0)
+         {
+            if(stop_loss <= 0.0 || !MathIsValidNumber(stop_loss))
+               return Reject(out, band, "MISSING_SL", "Hedge/Grid operation requires valid hard Stop Loss");
+
+            const double min_stop_dist = spec.stops_level * spec.point;
+            if(MathAbs(entry_price - stop_loss) <= min_stop_dist)
+               return Reject(out, band, "INVALID_SL_DIST", "Stop Loss within broker stops_level");
+
+            if(!CExposureManager::CalcMonetaryRisk(direction, final_vol, entry_price, stop_loss, risk_money))
+               return Reject(out, band, "RISK_CALC_FAIL", "OrderCalcProfit failed for Hedge/Grid SL distance");
+         }
       }
 
       // 12. Exposure caps check
@@ -7411,6 +8139,7 @@ private:
    CMarginManager    m_margin;
    CExposureManager  m_exposure;
    CDrawdownControl  m_drawdown;
+   CStateManager     m_state_mgr;
    RiskGateResult    m_last_gate;
 
    bool                  m_safe_mode;
@@ -7420,6 +8149,19 @@ private:
    bool                  m_state_uncertain;
    int                   m_consecutive_errors;
    int                   m_max_consecutive_errors;
+   datetime              m_transient_safe_until;
+   int                   m_transient_cooldown_sec;
+
+   void PersistLatchedState()
+   {
+      const bool latch_sm = (m_manual_safe_mode ||
+                             m_drawdown.IsEmergency() ||
+                             m_consecutive_errors >= m_max_consecutive_errors);
+      const int latch_reason = (m_manual_safe_mode ? (int)SAFE_MANUAL :
+                               (m_drawdown.IsEmergency() ? (int)SAFE_DD_EMERGENCY :
+                               (m_consecutive_errors >= m_max_consecutive_errors ? (int)SAFE_REPEATED_ERRORS : 0)));
+      m_state_mgr.SetLatchedSafeAndErrors(latch_sm, latch_reason, m_consecutive_errors);
+   }
 
 public:
    CRiskManager()
@@ -7431,22 +8173,58 @@ public:
       m_state_uncertain        = false;
       m_consecutive_errors     = 0;
       m_max_consecutive_errors = 5;
+      m_transient_safe_until   = 0;
+      m_transient_cooldown_sec = 30;
       m_last_gate.Reset();
    }
 
    void Init(const SystemInputConfig &cfg)
    {
       m_max_consecutive_errors = MathMax(1, cfg.max_consecutive_errors);
+      m_state_mgr.Init(_Symbol, cfg.magic_number);
       m_drawdown.Init(cfg.max_daily_dd_pct, cfg.max_total_dd_pct, cfg.max_basket_dd_pct);
+      m_drawdown.RestorePersisted(m_state_mgr.GetDailyStartEquity(),
+                                  m_state_mgr.GetDailyPeakEquity(),
+                                  m_state_mgr.GetEquityHWM(),
+                                  m_state_mgr.GetServerDay(),
+                                  m_state_mgr.IsDDEmergencyLatched());
       m_margin.Configure(200.0, 120.0, 0.10);
       m_exposure.Configure(6, 5.0, 3.0, 5.0);
-      m_safe_mode          = false;
-      m_safe_reason        = SAFE_NONE;
-      m_manual_safe_mode   = false;
-      m_magic_conflict     = false;
-      m_state_uncertain    = false;
-      m_consecutive_errors = 0;
+      m_exposure.ConfigureAccount(12, 10.0, 4);
+      m_safe_mode              = false;
+      m_safe_reason            = SAFE_NONE;
+      m_manual_safe_mode       = false;
+      m_magic_conflict         = false;
+      m_state_uncertain        = false;
+      m_consecutive_errors     = m_state_mgr.GetConsecutiveErrors();
+      m_transient_safe_until   = 0;
       m_last_gate.Reset();
+
+      if(m_state_mgr.IsSafeModeLatched())
+      {
+         const int sr = m_state_mgr.GetSafeReasonLatched();
+         if(sr == (int)SAFE_MANUAL)
+         {
+            m_manual_safe_mode = true;
+            m_safe_mode        = true;
+            m_safe_reason      = SAFE_MANUAL;
+         }
+         else if(sr == (int)SAFE_DD_EMERGENCY || m_drawdown.IsEmergency())
+         {
+            m_safe_mode   = true;
+            m_safe_reason = SAFE_DD_EMERGENCY;
+         }
+         else if(m_consecutive_errors >= m_max_consecutive_errors)
+         {
+            m_safe_mode   = true;
+            m_safe_reason = SAFE_REPEATED_ERRORS;
+         }
+      }
+      else if(m_drawdown.IsEmergency())
+      {
+         m_safe_mode   = true;
+         m_safe_reason = SAFE_DD_EMERGENCY;
+      }
    }
 
    void ConfigureExposure(const int max_positions,
@@ -7455,6 +8233,13 @@ public:
                           const double max_open_risk_pct)
    {
       m_exposure.Configure(max_positions, max_gross_vol, max_net_vol, max_open_risk_pct);
+   }
+
+   void ConfigureAccountExposure(const int acct_max_positions,
+                                 const double acct_max_open_risk_pct,
+                                 const int acct_max_corr_positions)
+   {
+      m_exposure.ConfigureAccount(acct_max_positions, acct_max_open_risk_pct, acct_max_corr_positions);
    }
 
    void ConfigureMargin(const double min_margin_level_pct,
@@ -7473,32 +8258,53 @@ public:
          m_safe_mode   = false;
          m_safe_reason = SAFE_NONE;
       }
+      else if(active)
+      {
+         m_safe_mode   = true;
+         m_safe_reason = SAFE_MANUAL;
+      }
+      PersistLatchedState();
    }
 
    void SetMagicConflict(const bool conflict)  { m_magic_conflict = conflict; }
    void SetStateUncertain(const bool uncertain){ m_state_uncertain = uncertain; }
-   void ResetDailyStats()                      { m_drawdown.ResetDailyStats(); }
+   void ResetDailyStats()
+   {
+      m_drawdown.ResetDailyStats();
+      m_state_mgr.ResetDailyStats();
+   }
 
    void RecordExecutionSuccess()
    {
-      m_consecutive_errors = 0;
+      if(m_consecutive_errors != 0)
+      {
+         m_consecutive_errors = 0;
+         PersistLatchedState();
+      }
    }
 
    void RecordExecutionError()
    {
       m_consecutive_errors++;
+      PersistLatchedState();
    }
 
    void ClearLatchedErrors()
    {
-      m_consecutive_errors = 0;
-      m_state_uncertain    = false;
+      m_consecutive_errors   = 0;
+      m_state_uncertain      = false;
+      m_transient_safe_until = 0;
       m_drawdown.ClearEmergency();
       if(!m_manual_safe_mode && !m_magic_conflict)
       {
          m_safe_mode   = false;
          m_safe_reason = SAFE_NONE;
       }
+      const DrawdownState dds = m_drawdown.GetState();
+      m_state_mgr.SetDrawdownSnapshot(dds.daily_start_equity, dds.daily_peak_equity,
+                                      dds.account_peak_equity, dds.last_server_day_key,
+                                      dds.emergency_triggered);
+      PersistLatchedState();
    }
 
    //--- Periodic health evaluation (updates Drawdown and Safe Mode)
@@ -7514,6 +8320,12 @@ public:
    {
       m_drawdown.ConfigureLimits(cfg.max_daily_dd_pct, cfg.max_total_dd_pct, cfg.max_basket_dd_pct);
       m_drawdown.Update(basket, server_time);
+      const DrawdownState dds = m_drawdown.GetState();
+      m_state_mgr.SetDrawdownSnapshot(dds.daily_start_equity, dds.daily_peak_equity,
+                                      dds.account_peak_equity, dds.last_server_day_key,
+                                      dds.emergency_triggered);
+
+      const datetime now = (server_time > 0) ? server_time : TimeTradeServer();
 
       // Evaluate Safe Mode triggers in priority order
       if(m_manual_safe_mode)
@@ -7530,16 +8342,18 @@ public:
       }
       if(m_drawdown.IsEmergency())
       {
-         m_safe_mode = true; m_safe_reason = SAFE_DD_EMERGENCY; return;
+         m_safe_mode = true; m_safe_reason = SAFE_DD_EMERGENCY; PersistLatchedState(); return;
       }
       string margin_reason = "";
       if(m_margin.IsAccountMarginBreached(margin_reason))
       {
-         m_safe_mode = true; m_safe_reason = SAFE_MARGIN_BREACH; return;
+         m_safe_mode = true; m_safe_reason = SAFE_MARGIN_BREACH;
+         m_transient_safe_until = now + m_transient_cooldown_sec;
+         return;
       }
       if(m_consecutive_errors >= m_max_consecutive_errors)
       {
-         m_safe_mode = true; m_safe_reason = SAFE_REPEATED_ERRORS; return;
+         m_safe_mode = true; m_safe_reason = SAFE_REPEATED_ERRORS; PersistLatchedState(); return;
       }
       if(!spec.is_valid || spec.symbol != _Symbol)
       {
@@ -7551,28 +8365,37 @@ public:
       }
       if(quote_age_sec > cfg.max_quote_age_sec)
       {
-         m_safe_mode = true; m_safe_reason = SAFE_STALE_QUOTE; return;
+         m_safe_mode = true; m_safe_reason = SAFE_STALE_QUOTE;
+         m_transient_safe_until = now + m_transient_cooldown_sec;
+         return;
       }
       if(cfg.onnx_required && ai_status.status != STATUS_ACTIVE)
       {
          m_safe_mode = true; m_safe_reason = SAFE_ONNX_MANDATORY_FAIL; return;
       }
 
-      const double eff_max_spread = (profile.validated && profile.max_spread_points > 0.0)
-                                    ? MathMin(cfg.max_spread_points, profile.max_spread_points)
-                                    : cfg.max_spread_points;
+      const double eff_max_spread = CRiskGate::ResolveEffectiveMaxSpread(cfg, profile);
       if(spread_points > eff_max_spread)
       {
-         m_safe_mode = true; m_safe_reason = SAFE_ABNORMAL_SPREAD; return;
+         m_safe_mode = true; m_safe_reason = SAFE_ABNORMAL_SPREAD;
+         m_transient_safe_until = now + m_transient_cooldown_sec;
+         return;
       }
       if(regime == REGIME_ABNORMAL)
       {
-         m_safe_mode = true; m_safe_reason = SAFE_ABNORMAL_VOL; return;
+         m_safe_mode = true; m_safe_reason = SAFE_ABNORMAL_VOL;
+         m_transient_safe_until = now + m_transient_cooldown_sec;
+         return;
       }
 
+      // Hysteresis: keep transient Safe Mode active until cooldown expires
+      if(m_safe_mode && m_transient_safe_until > 0 && now < m_transient_safe_until)
+         return;
+
       // All transient & latched checks passed
-      m_safe_mode   = false;
-      m_safe_reason = SAFE_NONE;
+      m_transient_safe_until = 0;
+      m_safe_mode            = false;
+      m_safe_reason          = SAFE_NONE;
    }
 
    //--- Gate entry points
@@ -7767,23 +8590,49 @@ private:
    static double CalcPositionRiskMoney(const ENUM_POSITION_TYPE type,
                                        const double volume,
                                        const double open_price,
-                                       const double sl)
+                                       const double sl,
+                                       const double fallback_sl_dist_price = 0.0)
    {
-      if(sl <= 0.0 || volume <= 0.0 || open_price <= 0.0)
+      if(volume <= 0.0 || open_price <= 0.0)
          return 0.0;
 
-      if(type == POSITION_TYPE_BUY && sl >= open_price)
-         return 0.0;
-      if(type == POSITION_TYPE_SELL && sl <= open_price)
-         return 0.0;
+      double eff_sl = sl;
+      if(eff_sl <= 0.0)
+      {
+         const double dist = (fallback_sl_dist_price > 0.0) ? fallback_sl_dist_price : (open_price * 0.02);
+         eff_sl = (type == POSITION_TYPE_BUY) ? MathMax(1e-9, open_price - dist) : (open_price + dist);
+      }
+      else
+      {
+         if(type == POSITION_TYPE_BUY && eff_sl >= open_price)
+            return 0.0;
+         if(type == POSITION_TYPE_SELL && eff_sl <= open_price)
+            return 0.0;
+      }
 
       const ENUM_ORDER_TYPE ot = (type == POSITION_TYPE_BUY) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
       double pnl = 0.0;
-      if(!OrderCalcProfit(ot, _Symbol, volume, open_price, sl, pnl))
+      if(!OrderCalcProfit(ot, _Symbol, volume, open_price, eff_sl, pnl))
          return 0.0;
       if(!MathIsValidNumber(pnl))
          return 0.0;
       return (pnl < 0.0) ? MathAbs(pnl) : 0.0;
+   }
+
+   static double CalcPositionCommission(const ulong pos_id)
+   {
+      if(pos_id == 0 || !HistorySelectByPosition((long)pos_id))
+         return 0.0;
+      double comm = 0.0;
+      const int deals = HistoryDealsTotal();
+      for(int d = 0; d < deals; d++)
+      {
+         const ulong dt = HistoryDealGetTicket(d);
+         if(dt == 0)
+            continue;
+         comm += HistoryDealGetDouble(dt, DEAL_COMMISSION);
+      }
+      return comm;
    }
 
 public:
@@ -7821,7 +8670,7 @@ public:
    }
 
    //--- Synchronize strictly against _Symbol and m_magic
-   void Sync(const long magic, PositionSummary &summary)
+   void Sync(const long magic, PositionSummary &summary, const double fallback_sl_dist_price = 0.0)
    {
       m_magic = magic;
       m_count = 0;
@@ -7857,12 +8706,13 @@ public:
          rec.current_price = PositionGetDouble(POSITION_PRICE_CURRENT);
          rec.sl            = PositionGetDouble(POSITION_SL);
          rec.tp            = PositionGetDouble(POSITION_TP);
+         const ulong pos_id   = (ulong)PositionGetInteger(POSITION_IDENTIFIER);
          rec.profit        = PositionGetDouble(POSITION_PROFIT);
          rec.swap          = PositionGetDouble(POSITION_SWAP);
-         rec.commission    = 0.0; // MT5 position commission via deals if needed
+         rec.commission    = CalcPositionCommission(pos_id);
          rec.open_time     = (datetime)PositionGetInteger(POSITION_TIME);
          rec.comment       = PositionGetString(POSITION_COMMENT);
-         rec.risk_money    = CalcPositionRiskMoney(rec.type, rec.volume, rec.open_price, rec.sl);
+         rec.risk_money    = CalcPositionRiskMoney(rec.type, rec.volume, rec.open_price, rec.sl, fallback_sl_dist_price);
 
          if(m_count < OB_MAX_TRACKED_POSITIONS)
          {
@@ -7990,15 +8840,39 @@ public:
       }
       out.opened_at = m_basket_opened_at;
 
-      // Primary direction & hedge detection
-      if(pos.buy_volume >= pos.sell_volume && pos.buy_count > 0)
+      // Primary direction & hedge detection (by oldest non-hedge position, fallback to volume)
+      ENUM_SIGNAL_DIRECTION primary_dir = DIR_NONE;
+      datetime oldest_primary_time = 0;
+      const int tcount = tracker.GetCount();
+      for(int i = 0; i < tcount; i++)
+      {
+         TrackedPosition tp;
+         if(!tracker.GetAt(i, tp))
+            continue;
+         if(StringFind(tp.comment, "OB_HEDGE") >= 0)
+            continue;
+         if(oldest_primary_time == 0 || tp.open_time < oldest_primary_time)
+         {
+            oldest_primary_time = tp.open_time;
+            primary_dir = (tp.type == POSITION_TYPE_BUY) ? DIR_BUY : DIR_SELL;
+         }
+      }
+      if(primary_dir == DIR_NONE)
+      {
+         if(pos.buy_volume >= pos.sell_volume && pos.buy_count > 0)
+            primary_dir = DIR_BUY;
+         else if(pos.sell_count > 0)
+            primary_dir = DIR_SELL;
+      }
+
+      if(primary_dir == DIR_BUY && pos.buy_count > 0)
       {
          out.primary_direction = DIR_BUY;
          out.grid_levels       = MathMax(0, pos.buy_count - 1);
          out.hedge_active      = (pos.sell_count > 0);
          out.hedge_volume      = pos.sell_volume;
       }
-      else if(pos.sell_count > 0)
+      else if(primary_dir == DIR_SELL && pos.sell_count > 0)
       {
          out.primary_direction = DIR_SELL;
          out.grid_levels       = MathMax(0, pos.sell_count - 1);
@@ -8047,10 +8921,32 @@ public:
 class CExecutionEngine
 {
 private:
-   long m_magic;
-   int  m_max_retries;
-   int  m_deviation_points;
-   int  m_retry_sleep_ms;
+   long   m_magic;
+   int    m_max_retries;
+   int    m_deviation_points;
+   int    m_retry_sleep_ms;
+   ulong  m_req_seq;
+
+   // Rolling execution quality telemetry
+   int    m_total_orders;
+   int    m_total_fills;
+   int    m_total_partial_fills;
+   int    m_total_rejects;
+   double m_avg_exec_ms;
+   double m_max_exec_ms;
+   double m_avg_slippage_pts;
+   double m_max_slippage_pts;
+
+   string BuildTaggedComment(const string base_comment)
+   {
+      m_req_seq++;
+      const string tag = StringFormat("#%I64u", m_req_seq);
+      const int max_base = MathMax(0, 31 - StringLen(tag));
+      string prefix = base_comment;
+      if(StringLen(prefix) > max_base)
+         prefix = StringSubstr(prefix, 0, max_base);
+      return prefix + tag;
+   }
 
    static ENUM_ORDER_TYPE_FILLING ResolveFillingMode()
    {
@@ -8078,24 +8974,214 @@ private:
       double vol = MathFloor((volume + 1e-12) / spec.volume_step) * spec.volume_step;
       if(vol > spec.volume_max)
          vol = spec.volume_max;
-      const int vol_digits = (int)MathMax(0, MathCeil(-MathLog10(spec.volume_step) - 1e-9));
-      return NormalizeDouble(vol, vol_digits);
+      if(vol < spec.volume_min)
+         return 0.0;
+      return NormalizeDouble(vol, 8);
+   }
+
+   static bool ValidateStopsForRequest(const MqlTradeRequest &req, const SymbolSpecInfo &spec)
+   {
+      if(!spec.is_valid || spec.point <= 0.0 || req.price <= 0.0)
+         return false;
+      const double min_dist = (double)MathMax(spec.stops_level, spec.freeze_level) * spec.point;
+      if(req.type == ORDER_TYPE_BUY)
+      {
+         if(req.sl > 0.0 && (req.sl >= req.price || (req.price - req.sl) < min_dist))
+            return false;
+         if(req.tp > 0.0 && (req.tp <= req.price || (req.tp - req.price) < min_dist))
+            return false;
+      }
+      else if(req.type == ORDER_TYPE_SELL)
+      {
+         if(req.sl > 0.0 && (req.sl <= req.price || (req.sl - req.price) < min_dist))
+            return false;
+         if(req.tp > 0.0 && (req.tp >= req.price || (req.price - req.tp) < min_dist))
+            return false;
+      }
+      return true;
    }
 
    static bool IsRetryableRetcode(const uint retcode)
    {
+      // Never blindly retry TIMEOUT or CONNECTION: order may already be filled on server.
       switch(retcode)
       {
          case TRADE_RETCODE_REQUOTE:
          case TRADE_RETCODE_PRICE_CHANGED:
          case TRADE_RETCODE_PRICE_OFF:
          case TRADE_RETCODE_TOO_MANY_REQUESTS:
-         case TRADE_RETCODE_TIMEOUT:
-         case TRADE_RETCODE_CONNECTION:
             return true;
          default:
             return false;
       }
+   }
+
+   static bool IsUncertainRetcode(const uint retcode)
+   {
+      return (retcode == 0 ||
+              retcode == TRADE_RETCODE_TIMEOUT ||
+              retcode == TRADE_RETCODE_CONNECTION);
+   }
+
+   void RecordTelemetry(const OrderResultInfo &out, const bool is_buy_order, const SymbolSpecInfo &spec,
+                        double &out_slippage_pts)
+   {
+      out_slippage_pts = 0.0;
+      m_total_orders++;
+      if(out.exec_ms > 0.0)
+      {
+         if(out.exec_ms > m_max_exec_ms)
+            m_max_exec_ms = out.exec_ms;
+         m_avg_exec_ms = ((m_avg_exec_ms * (m_total_orders - 1)) + out.exec_ms) / (double)m_total_orders;
+      }
+
+      if(out.success)
+      {
+         m_total_fills++;
+         if(out.is_partial)
+            m_total_partial_fills++;
+
+         if(out.filled_price > 0.0 && out.requested_price > 0.0 && spec.point > 0.0)
+         {
+            out_slippage_pts = is_buy_order
+                               ? ((out.filled_price - out.requested_price) / spec.point)
+                               : ((out.requested_price - out.filled_price) / spec.point);
+            if(MathAbs(out_slippage_pts) > MathAbs(m_max_slippage_pts))
+               m_max_slippage_pts = out_slippage_pts;
+            m_avg_slippage_pts = ((m_avg_slippage_pts * (m_total_fills - 1)) + out_slippage_pts) / (double)m_total_fills;
+         }
+      }
+      else
+      {
+         m_total_rejects++;
+      }
+   }
+
+   //--- Reconcile server state after TIMEOUT/CONNECTION to prevent duplicate orders
+   bool ReconcileAfterUncertainOutcome(const MqlTradeRequest &req,
+                                       const SymbolSpecInfo &spec,
+                                       const datetime send_time,
+                                       const double pre_pos_vol,
+                                       OrderResultInfo &out,
+                                       bool &out_uncertain)
+   {
+      out_uncertain = false;
+
+      // 1. SLTP modification is idempotent: check if server already has target SL/TP
+      if(req.action == TRADE_ACTION_SLTP && req.position > 0)
+      {
+         if(!PositionSelectByTicket(req.position))
+            return false;
+         const double cur_sl = PositionGetDouble(POSITION_SL);
+         const double cur_tp = PositionGetDouble(POSITION_TP);
+         if(MathAbs(cur_sl - req.sl) < spec.point * 0.5 && MathAbs(cur_tp - req.tp) < spec.point * 0.5)
+         {
+            out.success      = true;
+            out.retcode      = TRADE_RETCODE_DONE;
+            out.retcode_desc = "RECONCILED_SLTP";
+            return true;
+         }
+         out_uncertain = true;
+         return false;
+      }
+
+      // 2. Close / PartialClose: check whether position disappeared or volume decreased
+      if(req.action == TRADE_ACTION_DEAL && req.position > 0)
+      {
+         if(!PositionSelectByTicket(req.position))
+         {
+            out.success       = true;
+            out.filled_volume = pre_pos_vol;
+            out.is_partial    = (pre_pos_vol < req.volume - 1e-9);
+            out.retcode       = TRADE_RETCODE_DONE;
+            out.retcode_desc  = "RECONCILED_CLOSE";
+            return true;
+         }
+         const double cur_vol = PositionGetDouble(POSITION_VOLUME);
+         if(cur_vol < pre_pos_vol - 1e-9)
+         {
+            out.success       = true;
+            out.filled_volume = pre_pos_vol - cur_vol;
+            out.is_partial    = (out.filled_volume < req.volume - 1e-9);
+            out.retcode       = TRADE_RETCODE_DONE_PARTIAL;
+            out.retcode_desc  = "RECONCILED_PARTIAL_CLOSE";
+            return true;
+         }
+         out_uncertain = true;
+         return false;
+      }
+
+      // 3. OpenPosition: search open positions, pending orders, and recent deal history by unique tagged comment
+      if(req.action == TRADE_ACTION_DEAL && req.position == 0 && req.comment != "")
+      {
+         for(int i = PositionsTotal() - 1; i >= 0; i--)
+         {
+            const ulong pticket = PositionGetTicket(i);
+            if(pticket == 0 || !PositionSelectByTicket(pticket))
+               continue;
+            if(PositionGetString(POSITION_SYMBOL) == _Symbol &&
+               PositionGetInteger(POSITION_MAGIC) == m_magic &&
+               PositionGetString(POSITION_COMMENT) == req.comment)
+            {
+               out.success         = true;
+               out.position_ticket = pticket;
+               out.filled_volume   = PositionGetDouble(POSITION_VOLUME);
+               out.filled_price    = PositionGetDouble(POSITION_PRICE_OPEN);
+               out.is_partial      = (out.filled_volume > 0.0 && out.filled_volume < req.volume - 1e-9);
+               out.retcode         = out.is_partial ? TRADE_RETCODE_DONE_PARTIAL : TRADE_RETCODE_DONE;
+               out.retcode_desc    = "RECONCILED_OPEN_POS";
+               return true;
+            }
+         }
+
+         for(int i = OrdersTotal() - 1; i >= 0; i--)
+         {
+            const ulong oticket = OrderGetTicket(i);
+            if(oticket == 0)
+               continue;
+            if(OrderGetString(ORDER_SYMBOL) == _Symbol &&
+               OrderGetInteger(ORDER_MAGIC) == m_magic &&
+               OrderGetString(ORDER_COMMENT) == req.comment)
+            {
+               // Order is still pending/in-flight on server; do NOT send a duplicate
+               out.order_ticket = oticket;
+               out.retcode_desc = "INFLIGHT_ORDER";
+               out_uncertain    = true;
+               return false;
+            }
+         }
+
+         if(HistorySelect(send_time - 10, TimeTradeServer() + 10))
+         {
+            for(int i = HistoryDealsTotal() - 1; i >= 0; i--)
+            {
+               const ulong dticket = HistoryDealGetTicket(i);
+               if(dticket == 0)
+                  continue;
+               if(HistoryDealGetString(dticket, DEAL_SYMBOL) == _Symbol &&
+                  HistoryDealGetInteger(dticket, DEAL_MAGIC) == m_magic &&
+                  HistoryDealGetString(dticket, DEAL_COMMENT) == req.comment)
+               {
+                  out.success         = true;
+                  out.deal_ticket     = dticket;
+                  out.order_ticket    = (ulong)HistoryDealGetInteger(dticket, DEAL_ORDER);
+                  out.position_ticket = (ulong)HistoryDealGetInteger(dticket, DEAL_POSITION_ID);
+                  out.filled_volume   = HistoryDealGetDouble(dticket, DEAL_VOLUME);
+                  out.filled_price    = HistoryDealGetDouble(dticket, DEAL_PRICE);
+                  out.is_partial      = (out.filled_volume > 0.0 && out.filled_volume < req.volume - 1e-9);
+                  out.retcode         = out.is_partial ? TRADE_RETCODE_DONE_PARTIAL : TRADE_RETCODE_DONE;
+                  out.retcode_desc    = "RECONCILED_OPEN_DEAL";
+                  return true;
+               }
+            }
+         }
+
+         out_uncertain = true;
+         return false;
+      }
+
+      out_uncertain = true;
+      return false;
    }
 
    bool SendWithRetries(MqlTradeRequest &req,
@@ -8103,12 +9189,18 @@ private:
                         const bool refresh_price_on_retry,
                         const bool is_buy_market_price,
                         const string action_label,
+                        CRiskManager &risk_mgr,
                         OrderResultInfo &out)
    {
       out.Reset();
       out.action_label     = action_label;
       out.requested_volume = req.volume;
       out.requested_price  = req.price;
+
+      const ulong start_us = GetMicrosecondCount();
+      double pre_pos_vol = 0.0;
+      if(req.position > 0 && PositionSelectByTicket(req.position))
+         pre_pos_vol = PositionGetDouble(POSITION_VOLUME);
 
       MqlTradeCheckResult check_res;
       MqlTradeResult      res;
@@ -8118,6 +9210,18 @@ private:
          ZeroMemory(check_res);
          ZeroMemory(res);
 
+         // If closing/modifying, verify position still exists before each attempt
+         if(req.position > 0 && !PositionSelectByTicket(req.position))
+         {
+            out.retcode_desc = "POSITION_ALREADY_CLOSED";
+            out.retries_used = attempt;
+            out.exec_ms      = (double)(GetMicrosecondCount() - start_us) / 1000.0;
+            out.executed_at  = TimeTradeServer();
+            double slip = 0.0;
+            RecordTelemetry(out, is_buy_market_price, spec, slip);
+            return false;
+         }
+
          if(attempt > 0 && refresh_price_on_retry)
          {
             MqlTick tick;
@@ -8125,6 +9229,17 @@ private:
             {
                req.price = NormalizePrice(is_buy_market_price ? tick.ask : tick.bid, spec);
                out.requested_price = req.price;
+            }
+            if(req.action == TRADE_ACTION_DEAL && req.position == 0 && !ValidateStopsForRequest(req, spec))
+            {
+               out.retcode      = TRADE_RETCODE_INVALID_STOPS;
+               out.retcode_desc = "INVALID_STOPS_ON_RETRY";
+               out.retries_used = attempt;
+               out.exec_ms      = (double)(GetMicrosecondCount() - start_us) / 1000.0;
+               out.executed_at  = TimeTradeServer();
+               double slip = 0.0;
+               RecordTelemetry(out, is_buy_market_price, spec, slip);
+               return false;
             }
          }
 
@@ -8135,10 +9250,14 @@ private:
             out.retcode_desc = RetcodeToString(check_res.retcode);
             out.last_error   = GetLastError();
             out.retries_used = attempt;
+            out.exec_ms      = (double)(GetMicrosecondCount() - start_us) / 1000.0;
             out.executed_at  = TimeTradeServer();
+            double slip = 0.0;
+            RecordTelemetry(out, is_buy_market_price, spec, slip);
             return false;
          }
 
+         const datetime send_time = TimeTradeServer();
          ResetLastError();
          const bool sent = OrderSend(req, res);
          out.order_ticket = res.order;
@@ -8153,26 +9272,69 @@ private:
 
          if(sent && (res.retcode == TRADE_RETCODE_DONE || res.retcode == TRADE_RETCODE_DONE_PARTIAL))
          {
-            out.success = true;
+            out.success    = true;
+            out.is_partial = (res.retcode == TRADE_RETCODE_DONE_PARTIAL ||
+                              (out.filled_volume > 0.0 && out.filled_volume < req.volume - 1e-9));
+            out.exec_ms    = (double)(GetMicrosecondCount() - start_us) / 1000.0;
+            double slip = 0.0;
+            RecordTelemetry(out, is_buy_market_price, spec, slip);
+            out.slippage_points = slip;
             return true;
          }
 
-         if(!IsRetryableRetcode(res.retcode) || attempt >= m_max_retries)
+         // On TIMEOUT / CONNECTION / unknown outcome: reconcile server state, NEVER blind-retry
+         if(IsUncertainRetcode(res.retcode) || !sent)
+         {
+            bool uncertain = false;
+            if(ReconcileAfterUncertainOutcome(req, spec, send_time, pre_pos_vol, out, uncertain))
+            {
+               out.exec_ms = (double)(GetMicrosecondCount() - start_us) / 1000.0;
+               double slip = 0.0;
+               RecordTelemetry(out, is_buy_market_price, spec, slip);
+               out.slippage_points = slip;
+               return true;
+            }
+            if(uncertain)
+               risk_mgr.SetStateUncertain(true);
+            out.exec_ms = (double)(GetMicrosecondCount() - start_us) / 1000.0;
+            double slip = 0.0;
+            RecordTelemetry(out, is_buy_market_price, spec, slip);
             return false;
+         }
+
+         if(!IsRetryableRetcode(res.retcode) || attempt >= m_max_retries)
+         {
+            out.exec_ms = (double)(GetMicrosecondCount() - start_us) / 1000.0;
+            double slip = 0.0;
+            RecordTelemetry(out, is_buy_market_price, spec, slip);
+            return false;
+         }
 
          Sleep(m_retry_sleep_ms);
       }
 
+      out.exec_ms = (double)(GetMicrosecondCount() - start_us) / 1000.0;
+      double slip = 0.0;
+      RecordTelemetry(out, is_buy_market_price, spec, slip);
       return false;
    }
 
 public:
    CExecutionEngine()
    {
-      m_magic            = OB_DEFAULT_MAGIC_NUMBER;
-      m_max_retries      = 3;
-      m_deviation_points = 20;
-      m_retry_sleep_ms   = 150;
+      m_magic               = OB_DEFAULT_MAGIC_NUMBER;
+      m_max_retries         = 3;
+      m_deviation_points    = 20;
+      m_retry_sleep_ms      = 150;
+      m_req_seq             = 0;
+      m_total_orders        = 0;
+      m_total_fills         = 0;
+      m_total_partial_fills = 0;
+      m_total_rejects       = 0;
+      m_avg_exec_ms         = 0.0;
+      m_max_exec_ms         = 0.0;
+      m_avg_slippage_pts    = 0.0;
+      m_max_slippage_pts    = 0.0;
    }
 
    void Init(const long magic, const int max_retries = 3, const int deviation_points = 20)
@@ -8253,10 +9415,18 @@ public:
       req.tp           = NormalizePrice(tp, spec);
       req.deviation    = (ulong)m_deviation_points;
       req.type_filling = ResolveFillingMode();
-      req.comment      = comment;
+      req.comment      = BuildTaggedComment(comment);
+
+      if(!ValidateStopsForRequest(req, spec))
+      {
+         out.retcode      = TRADE_RETCODE_INVALID_STOPS;
+         out.retcode_desc = "INVALID_STOPS";
+         risk_mgr.RecordExecutionError();
+         return false;
+      }
 
       const bool ok = SendWithRetries(req, spec, true, is_buy,
-                                      is_buy ? "OPEN_BUY" : "OPEN_SELL", out);
+                                      is_buy ? "OPEN_BUY" : "OPEN_SELL", risk_mgr, out);
       if(ok)
       {
          risk_mgr.RecordExecutionSuccess();
@@ -8318,9 +9488,9 @@ public:
       req.price        = NormalizePrice(close_with_buy ? tick.ask : tick.bid, spec);
       req.deviation    = (ulong)m_deviation_points;
       req.type_filling = ResolveFillingMode();
-      req.comment      = comment;
+      req.comment      = BuildTaggedComment(comment);
 
-      const bool ok = SendWithRetries(req, spec, true, close_with_buy, "CLOSE_POS", out);
+      const bool ok = SendWithRetries(req, spec, true, close_with_buy, "CLOSE_POS", risk_mgr, out);
       out.position_ticket = ticket;
       if(ok) risk_mgr.RecordExecutionSuccess();
       else   risk_mgr.RecordExecutionError();
@@ -8384,9 +9554,9 @@ public:
       req.price        = NormalizePrice(close_with_buy ? tick.ask : tick.bid, spec);
       req.deviation    = (ulong)m_deviation_points;
       req.type_filling = ResolveFillingMode();
-      req.comment      = comment;
+      req.comment      = BuildTaggedComment(comment);
 
-      const bool ok = SendWithRetries(req, spec, true, close_with_buy, "PARTIAL_CLOSE", out);
+      const bool ok = SendWithRetries(req, spec, true, close_with_buy, "PARTIAL_CLOSE", risk_mgr, out);
       out.position_ticket = ticket;
       if(ok)
       {
@@ -8443,7 +9613,7 @@ public:
       req.sl       = norm_sl;
       req.tp       = norm_tp;
 
-      const bool ok = SendWithRetries(req, spec, false, false, "MODIFY_SLTP", out);
+      const bool ok = SendWithRetries(req, spec, false, false, "MODIFY_SLTP", risk_mgr, out);
       out.position_ticket = ticket;
       if(ok) risk_mgr.RecordExecutionSuccess();
       else   risk_mgr.RecordExecutionError();
@@ -8472,6 +9642,17 @@ public:
       }
       return closed_count;
    }
+
+   //--- Execution quality telemetry accessors
+   int    GetTotalOrders()        const { return m_total_orders; }
+   int    GetTotalFills()         const { return m_total_fills; }
+   int    GetTotalPartialFills()  const { return m_total_partial_fills; }
+   int    GetTotalRejects()       const { return m_total_rejects; }
+   double GetAvgExecMs()          const { return m_avg_exec_ms; }
+   double GetMaxExecMs()          const { return m_max_exec_ms; }
+   double GetAvgSlippagePoints()  const { return m_avg_slippage_pts; }
+   double GetMaxSlippagePoints()  const { return m_max_slippage_pts; }
+   double GetRejectRatePct()      const { return (m_total_orders > 0) ? ((double)m_total_rejects / (double)m_total_orders) * 100.0 : 0.0; }
 };
 //=== END BUNDLED: Include/Execution/Execution.mqh ===
 
@@ -9142,7 +10323,7 @@ public:
       GridEvalResult res;
       res.Reset();
       res.max_levels   = m_config.max_levels;
-      res.evaluated_at = TimeCurrent();
+      res.evaluated_at = TimeTradeServer();
 
       // 1. Optional & OFF by default
       if(!m_config.enabled)
@@ -9226,8 +10407,12 @@ public:
       }
 
       double spread_points = (ask - bid) / spec.point;
-      double max_spread    = MathMin(m_config.max_spread_points, profile.max_spread_points);
-      double max_spr_ratio = MathMin(m_config.max_spread_atr_ratio, profile.max_spread_atr_ratio);
+      double max_spread    = (profile.validated && profile.max_spread_points > 0.0)
+                             ? profile.max_spread_points
+                             : m_config.max_spread_points;
+      double max_spr_ratio = (profile.validated && profile.max_spread_atr_ratio > 0.0)
+                             ? MathMin(m_config.max_spread_atr_ratio, profile.max_spread_atr_ratio)
+                             : m_config.max_spread_atr_ratio;
 
       if(spread_points > max_spread || (spread_points / atr_points) > max_spr_ratio)
       {
@@ -9297,7 +10482,7 @@ public:
       // 11. Cooldown check
       if(m_config.min_cooldown_sec > 0 && pos_state.last_open_time > 0)
       {
-         if((TimeCurrent() - pos_state.last_open_time) < m_config.min_cooldown_sec)
+         if((TimeTradeServer() - pos_state.last_open_time) < m_config.min_cooldown_sec)
          {
             res.status     = STATUS_ACTIVE;
             res.block_code = "COOLDOWN";
@@ -9500,6 +10685,7 @@ struct HedgeEvalResult
    ENUM_SYSTEM_STATUS    status;
    ENUM_SIGNAL_DIRECTION hedge_direction;
    double                target_volume;          // Volume to open, reduce by, or close
+   double                suggested_sl;           // Deterministic hard SL for new hedge
    double                current_hedge_volume;
    double                current_hedge_ratio;
    double                net_exposure_volume;    // Signed net volume (buy - sell)
@@ -9522,6 +10708,7 @@ struct HedgeEvalResult
       status                = STATUS_INACTIVE;
       hedge_direction       = DIR_NONE;
       target_volume         = 0.0;
+      suggested_sl          = 0.0;
       current_hedge_volume  = 0.0;
       current_hedge_ratio   = 0.0;
       net_exposure_volume   = 0.0;
@@ -9545,13 +10732,14 @@ struct HedgeEvalResult
 //+------------------------------------------------------------------+
 struct HedgeExposureSnapshot
 {
-   int      buy_count;
-   int      sell_count;
-   double   buy_volume;
-   double   sell_volume;
-   double   net_volume;
-   double   net_floating_pnl;
-   double   observed_comm_per_lot;
+   int                   buy_count;
+   int                   sell_count;
+   double                buy_volume;
+   double                sell_volume;
+   double                net_volume;
+   double                net_floating_pnl;
+   double                observed_comm_per_lot;
+   ENUM_SIGNAL_DIRECTION oldest_primary_dir;
 
    void Reset()
    {
@@ -9562,6 +10750,7 @@ struct HedgeExposureSnapshot
       net_volume            = 0.0;
       net_floating_pnl      = 0.0;
       observed_comm_per_lot = 0.0;
+      oldest_primary_dir    = DIR_NONE;
    }
 };
 
@@ -9729,6 +10918,7 @@ private:
       ArrayResize(pos_ids, total);
       ArrayResize(pos_vols, total);
       int  pos_id_count = 0;
+      datetime oldest_primary_time = 0;
 
       for(int i = total - 1; i >= 0; i--)
       {
@@ -9747,9 +10937,20 @@ private:
          double vol    = PositionGetDouble(POSITION_VOLUME);
          double prof   = PositionGetDouble(POSITION_PROFIT);
          double swap   = PositionGetDouble(POSITION_SWAP);
+         datetime ot   = (datetime)PositionGetInteger(POSITION_TIME);
+         string cmt    = PositionGetString(POSITION_COMMENT);
 
          if(vol <= 0.0)
             continue;
+
+         if(StringFind(cmt, "OB_HEDGE") < 0)
+         {
+            if(oldest_primary_time == 0 || ot < oldest_primary_time)
+            {
+               oldest_primary_time     = ot;
+               snap.oldest_primary_dir = (pos_type == POSITION_TYPE_BUY) ? DIR_BUY : DIR_SELL;
+            }
+         }
 
          if(pos_type == POSITION_TYPE_BUY)
          {
@@ -9867,6 +11068,8 @@ public:
       res.net_exposure_volume = snap.net_volume;
 
       ENUM_SIGNAL_DIRECTION primary_dir = basket.primary_direction;
+      if(primary_dir == DIR_NONE)
+         primary_dir = snap.oldest_primary_dir;
       if(primary_dir == DIR_NONE)
       {
          if(snap.buy_volume > snap.sell_volume)      primary_dir = DIR_BUY;
@@ -10104,10 +11307,20 @@ public:
          return res;
       }
 
-      // Candidate hedge approved by cost/risk check — still requires RiskGate
+      // Candidate hedge approved by cost/risk check — compute hard SL & require RiskGate
+      const double sl_dist_pts = MathMax(atr_points * 2.5, (double)(spec.stops_level + 10));
+      double sl_raw = (hedge_dir == DIR_BUY)
+                      ? (entry_price - sl_dist_pts * spec.point)
+                      : (entry_price + sl_dist_pts * spec.point);
+      if(spec.tick_size > 0.0)
+         sl_raw = NormalizeDouble(MathRound(sl_raw / spec.tick_size) * spec.tick_size, spec.digits);
+      else
+         sl_raw = NormalizeDouble(sl_raw, spec.digits);
+
       res.action             = HEDGE_ACTION_OPEN;
       res.status             = STATUS_ACTIVE;
       res.target_volume      = candidate_vol;
+      res.suggested_sl       = sl_raw;
       res.block_code         = "NONE";
       res.reason             = "Hedge candidate reduces net risk (pending RiskGate)";
       res.requires_risk_gate = true;
@@ -11587,6 +12800,7 @@ datetime            g_last_traded_bar_time = 0;
 datetime            g_last_grid_bar_time   = 0;
 double              g_prev_close_ref       = 0.0;
 int                 g_active_deviation_pts = 20;
+bool                g_state_dirty          = false;
 
 //+------------------------------------------------------------------+
 //| Helper: Map Training Lookback Preset to (M5, H1) Bar Counts      |
@@ -11655,6 +12869,7 @@ SystemInputConfig BuildRawConfig()
    cfg.max_daily_dd_pct       = InpMaxDailyDDPct;
    cfg.max_total_dd_pct       = InpMaxTotalDDPct;
    cfg.max_basket_dd_pct      = InpMaxBasketDDPct;
+   cfg.spread_mode            = InpSpreadMode;
    cfg.max_spread_points      = InpMaxSpreadPoints;
    cfg.max_grid_levels        = InpMaxGridLevels;
    cfg.max_hedge_ratio        = InpMaxHedgeRatio;
@@ -11674,6 +12889,7 @@ void SyncServerState()
 
    g_pos.Sync(cfg.magic_number, g_pos_sum);
    g_basket.Update(g_pos, g_pos_sum, spec, eq, 0.0, g_basket_sum);
+   g_state_dirty = false;
 }
 
 //+------------------------------------------------------------------+
@@ -11703,7 +12919,8 @@ bool ExecuteHedgeExitOrReduce(const RecoveryDecision &dec,
          if(g_exec.ClosePosition(tp.ticket, spec, "OB_HEDGE_CLOSE", g_risk, g_last_order))
          {
             any_ok = true;
-            remaining -= tp.volume;
+            const double filled = (g_last_order.filled_volume > 0.0) ? g_last_order.filled_volume : tp.volume;
+            remaining = MathMax(0.0, remaining - filled);
          }
       }
       else if(remaining >= spec.volume_min - 1e-9)
@@ -11711,7 +12928,8 @@ bool ExecuteHedgeExitOrReduce(const RecoveryDecision &dec,
          if(g_exec.PartialClosePosition(tp.ticket, remaining, spec, "OB_HEDGE_REDUCE", g_risk, g_last_order))
          {
             any_ok = true;
-            remaining = 0.0;
+            const double filled = (g_last_order.filled_volume > 0.0) ? g_last_order.filled_volume : remaining;
+            remaining = MathMax(0.0, remaining - filled);
          }
       }
 
@@ -11869,15 +13087,30 @@ void RunCycle(const bool force_eval)
    const AIStatusInfo ai_info = g_ai.GetStatusInfo();
 
    // 2. Regime, MTF & Strategy SignalCoordinator
-   g_signal.Evaluate(spec, profile, ai_info, bid, ask, spread_pts, g_last_signal);
+   const bool sig_ok = g_signal.Evaluate(spec, profile, ai_info, bid, ask, spread_pts, g_last_signal);
    const ENUM_REGIME_TYPE regime  = g_signal.GetRegimeType();
    const double           atr_pts = g_signal.GetATRPoints();
 
-   // 3. Risk Health & Safe Mode evaluation
-   g_risk.UpdateHealth(cfg, spec, profile, ai_info, g_basket_sum, regime, spread_pts, quote_age, TimeCurrent());
+   static datetime s_last_block_log_bar = 0;
+   const bool is_new_log_bar = (entry_bar_time > 0 && entry_bar_time != s_last_block_log_bar);
+   if(is_new_log_bar && !sig_ok)
+   {
+      g_logger.Info("STRATEGY", "NO_ENTRY", g_last_signal.rationale);
+      s_last_block_log_bar = entry_bar_time;
+   }
+   if(is_new_log_bar && g_ai.IsDriftWarning())
+      g_logger.Warn("AI", "DRIFT_WARN", StringFormat("drift_ema=%.2f conf_ema=%.2f", g_ai.GetFeatureDriftEMA(), g_ai.GetConfidenceEMA()));
 
-   if(!g_perf.IsMemoryHealthy())
-      g_logger.Warn("PERF", "MEM_HIGH", StringFormat("Used=%dMB", g_perf.GetUsedMemoryMB()));
+   // 3. Risk Health & Safe Mode evaluation
+   g_risk.UpdateHealth(cfg, spec, profile, ai_info, g_basket_sum, regime, spread_pts, quote_age, TimeTradeServer());
+
+   const bool mem_healthy = g_perf.IsMemoryHealthy();
+   static datetime s_last_mem_warn = 0;
+   if(!mem_healthy && (TimeCurrent() - s_last_mem_warn) >= 60)
+   {
+      s_last_mem_warn = TimeCurrent();
+      g_logger.Warn("PERF", "MEM_HIGH", StringFormat("Used=%dMB Handles=%d", g_perf.GetUsedMemoryMB(), g_perf.GetActiveHandles()));
+   }
 
    // 4. Unified ExitManager (always runs before any new exposure)
    if(g_exit.ManageExits(g_pos, g_pos_sum, g_basket_sum, spec, profile, ai_info,
@@ -11945,15 +13178,16 @@ void RunCycle(const bool force_eval)
    else if(rec.action == REC_ACTION_HEDGE_OPEN)
    {
       RiskGateResult rg_hedge;
-      const double entry_p = (rec.direction == DIR_BUY) ? ask : bid;
+      const double entry_p  = (rec.direction == DIR_BUY) ? ask : bid;
+      const double hedge_sl = rec.hedge_eval.suggested_sl;
 
-      g_risk.ValidateHedgeAdd(rec.direction, entry_p, 0.0, rec.volume, cfg, spec, profile,
+      g_risk.ValidateHedgeAdd(rec.direction, entry_p, hedge_sl, rec.volume, cfg, spec, profile,
                               ai_info, g_pos_sum, regime, spread_pts, quote_age, rg_hedge);
       g_recovery.ApplyRiskGate(rec, rg_hedge);
 
       if(rec.action == REC_ACTION_HEDGE_OPEN && rec.risk_gate_passed && cfg.trading_mode != MODE_SCAN_ONLY)
       {
-         if(g_exec.OpenPosition(rec.direction, rec.volume, 0.0, 0.0, spec, "OB_HEDGE_OPEN", g_risk, g_last_order))
+         if(g_exec.OpenPosition(rec.direction, rec.volume, hedge_sl, 0.0, spec, "OB_HEDGE_OPEN", g_risk, g_last_order))
             SyncServerState();
       }
    }
@@ -11995,11 +13229,22 @@ void RunCycle(const bool force_eval)
                }
             }
          }
+         else if(is_new_log_bar)
+         {
+            g_logger.Info("RISK", "ENTRY_BLOCKED", rg_entry.block_code + ": " + rg_entry.reason);
+            s_last_block_log_bar = entry_bar_time;
+         }
+      }
+      else if(is_new_log_bar)
+      {
+         g_logger.Warn("VALIDATOR", "SIGNAL_INVALID", val_err);
+         s_last_block_log_bar = entry_bar_time;
       }
    }
 
    g_perf.EndCycle();
-   UpdateDashboard(false);
+   if(mem_healthy)
+      UpdateDashboard(false);
 }
 
 //+------------------------------------------------------------------+
@@ -12054,11 +13299,17 @@ int OnInit()
    }
    int train_m5_bars = 25920, train_h1_bars = 2160;
    ResolveTrainingBars(InpTrainPeriod, InpTrainCustomM5Bars, train_m5_bars, train_h1_bars);
-   g_trainer.Configure(train_m5_bars, train_h1_bars, 6, 180, InpPythonPath, InpTrainScriptPath);
+   g_trainer.Configure(train_m5_bars, train_h1_bars, 6, 180, InpPythonPath, InpTrainScriptPath, InpEntryTF);
 
    if(!g_signal.Init(InpRegimeTF, InpEntryTF, 2))
    {
       g_logger.Error("STRATEGY", "INIT_FAIL", "SignalCoordinator indicator init failed");
+   }
+   else
+   {
+      const int total_handles = g_signal.GetHandleCount() + 10;
+      for(int h = 0; h < total_handles; h++)
+         g_perf.RegisterHandle();
    }
 
    SyncServerState();
@@ -12112,7 +13363,9 @@ void OnTimer()
 {
    g_identity.Heartbeat();
    g_state.UpdateEquityAndRollover();
-   SyncServerState();
+   const long magic = g_system.GetConfig().magic_number;
+   if(g_state_dirty || g_pos_sum.total_count > 0 || g_pos.CountPendingOrders(magic) > 0)
+      SyncServerState();
 
    bool train_done = false, train_fail = false;
    if(g_trainer.Poll(train_done, train_fail) && train_done)
@@ -12233,10 +13486,21 @@ void OnTradeTransaction(const MqlTradeTransaction &trans,
    if(trans.symbol != "" && trans.symbol != _Symbol)
       return;
 
+   const long magic = g_system.GetConfig().magic_number;
+   if(request.magic != 0 && (long)request.magic != magic)
+      return;
+
+   if(trans.type == TRADE_TRANSACTION_DEAL_ADD && trans.deal > 0 && HistoryDealSelect(trans.deal))
+   {
+      if(HistoryDealGetInteger(trans.deal, DEAL_MAGIC) != magic)
+         return;
+   }
+
    if(trans.type == TRADE_TRANSACTION_DEAL_ADD ||
       trans.type == TRADE_TRANSACTION_POSITION ||
       trans.type == TRADE_TRANSACTION_ORDER_DELETE)
    {
+      g_state_dirty = true;
       SyncServerState();
       UpdateDashboard(true);
    }

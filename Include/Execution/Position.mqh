@@ -64,23 +64,49 @@ private:
    static double CalcPositionRiskMoney(const ENUM_POSITION_TYPE type,
                                        const double volume,
                                        const double open_price,
-                                       const double sl)
+                                       const double sl,
+                                       const double fallback_sl_dist_price = 0.0)
    {
-      if(sl <= 0.0 || volume <= 0.0 || open_price <= 0.0)
+      if(volume <= 0.0 || open_price <= 0.0)
          return 0.0;
 
-      if(type == POSITION_TYPE_BUY && sl >= open_price)
-         return 0.0;
-      if(type == POSITION_TYPE_SELL && sl <= open_price)
-         return 0.0;
+      double eff_sl = sl;
+      if(eff_sl <= 0.0)
+      {
+         const double dist = (fallback_sl_dist_price > 0.0) ? fallback_sl_dist_price : (open_price * 0.02);
+         eff_sl = (type == POSITION_TYPE_BUY) ? MathMax(1e-9, open_price - dist) : (open_price + dist);
+      }
+      else
+      {
+         if(type == POSITION_TYPE_BUY && eff_sl >= open_price)
+            return 0.0;
+         if(type == POSITION_TYPE_SELL && eff_sl <= open_price)
+            return 0.0;
+      }
 
       const ENUM_ORDER_TYPE ot = (type == POSITION_TYPE_BUY) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
       double pnl = 0.0;
-      if(!OrderCalcProfit(ot, _Symbol, volume, open_price, sl, pnl))
+      if(!OrderCalcProfit(ot, _Symbol, volume, open_price, eff_sl, pnl))
          return 0.0;
       if(!MathIsValidNumber(pnl))
          return 0.0;
       return (pnl < 0.0) ? MathAbs(pnl) : 0.0;
+   }
+
+   static double CalcPositionCommission(const ulong pos_id)
+   {
+      if(pos_id == 0 || !HistorySelectByPosition((long)pos_id))
+         return 0.0;
+      double comm = 0.0;
+      const int deals = HistoryDealsTotal();
+      for(int d = 0; d < deals; d++)
+      {
+         const ulong dt = HistoryDealGetTicket(d);
+         if(dt == 0)
+            continue;
+         comm += HistoryDealGetDouble(dt, DEAL_COMMISSION);
+      }
+      return comm;
    }
 
 public:
@@ -118,7 +144,7 @@ public:
    }
 
    //--- Synchronize strictly against _Symbol and m_magic
-   void Sync(const long magic, PositionSummary &summary)
+   void Sync(const long magic, PositionSummary &summary, const double fallback_sl_dist_price = 0.0)
    {
       m_magic = magic;
       m_count = 0;
@@ -154,12 +180,13 @@ public:
          rec.current_price = PositionGetDouble(POSITION_PRICE_CURRENT);
          rec.sl            = PositionGetDouble(POSITION_SL);
          rec.tp            = PositionGetDouble(POSITION_TP);
+         const ulong pos_id   = (ulong)PositionGetInteger(POSITION_IDENTIFIER);
          rec.profit        = PositionGetDouble(POSITION_PROFIT);
          rec.swap          = PositionGetDouble(POSITION_SWAP);
-         rec.commission    = 0.0; // MT5 position commission via deals if needed
+         rec.commission    = CalcPositionCommission(pos_id);
          rec.open_time     = (datetime)PositionGetInteger(POSITION_TIME);
          rec.comment       = PositionGetString(POSITION_COMMENT);
-         rec.risk_money    = CalcPositionRiskMoney(rec.type, rec.volume, rec.open_price, rec.sl);
+         rec.risk_money    = CalcPositionRiskMoney(rec.type, rec.volume, rec.open_price, rec.sl, fallback_sl_dist_price);
 
          if(m_count < OB_MAX_TRACKED_POSITIONS)
          {

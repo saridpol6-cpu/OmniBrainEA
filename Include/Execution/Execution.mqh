@@ -15,10 +15,32 @@
 class CExecutionEngine
 {
 private:
-   long m_magic;
-   int  m_max_retries;
-   int  m_deviation_points;
-   int  m_retry_sleep_ms;
+   long   m_magic;
+   int    m_max_retries;
+   int    m_deviation_points;
+   int    m_retry_sleep_ms;
+   ulong  m_req_seq;
+
+   // Rolling execution quality telemetry
+   int    m_total_orders;
+   int    m_total_fills;
+   int    m_total_partial_fills;
+   int    m_total_rejects;
+   double m_avg_exec_ms;
+   double m_max_exec_ms;
+   double m_avg_slippage_pts;
+   double m_max_slippage_pts;
+
+   string BuildTaggedComment(const string base_comment)
+   {
+      m_req_seq++;
+      const string tag = StringFormat("#%I64u", m_req_seq);
+      const int max_base = MathMax(0, 31 - StringLen(tag));
+      string prefix = base_comment;
+      if(StringLen(prefix) > max_base)
+         prefix = StringSubstr(prefix, 0, max_base);
+      return prefix + tag;
+   }
 
    static ENUM_ORDER_TYPE_FILLING ResolveFillingMode()
    {
@@ -46,24 +68,214 @@ private:
       double vol = MathFloor((volume + 1e-12) / spec.volume_step) * spec.volume_step;
       if(vol > spec.volume_max)
          vol = spec.volume_max;
-      const int vol_digits = (int)MathMax(0, MathCeil(-MathLog10(spec.volume_step) - 1e-9));
-      return NormalizeDouble(vol, vol_digits);
+      if(vol < spec.volume_min)
+         return 0.0;
+      return NormalizeDouble(vol, 8);
+   }
+
+   static bool ValidateStopsForRequest(const MqlTradeRequest &req, const SymbolSpecInfo &spec)
+   {
+      if(!spec.is_valid || spec.point <= 0.0 || req.price <= 0.0)
+         return false;
+      const double min_dist = (double)MathMax(spec.stops_level, spec.freeze_level) * spec.point;
+      if(req.type == ORDER_TYPE_BUY)
+      {
+         if(req.sl > 0.0 && (req.sl >= req.price || (req.price - req.sl) < min_dist))
+            return false;
+         if(req.tp > 0.0 && (req.tp <= req.price || (req.tp - req.price) < min_dist))
+            return false;
+      }
+      else if(req.type == ORDER_TYPE_SELL)
+      {
+         if(req.sl > 0.0 && (req.sl <= req.price || (req.sl - req.price) < min_dist))
+            return false;
+         if(req.tp > 0.0 && (req.tp >= req.price || (req.price - req.tp) < min_dist))
+            return false;
+      }
+      return true;
    }
 
    static bool IsRetryableRetcode(const uint retcode)
    {
+      // Never blindly retry TIMEOUT or CONNECTION: order may already be filled on server.
       switch(retcode)
       {
          case TRADE_RETCODE_REQUOTE:
          case TRADE_RETCODE_PRICE_CHANGED:
          case TRADE_RETCODE_PRICE_OFF:
          case TRADE_RETCODE_TOO_MANY_REQUESTS:
-         case TRADE_RETCODE_TIMEOUT:
-         case TRADE_RETCODE_CONNECTION:
             return true;
          default:
             return false;
       }
+   }
+
+   static bool IsUncertainRetcode(const uint retcode)
+   {
+      return (retcode == 0 ||
+              retcode == TRADE_RETCODE_TIMEOUT ||
+              retcode == TRADE_RETCODE_CONNECTION);
+   }
+
+   void RecordTelemetry(const OrderResultInfo &out, const bool is_buy_order, const SymbolSpecInfo &spec,
+                        double &out_slippage_pts)
+   {
+      out_slippage_pts = 0.0;
+      m_total_orders++;
+      if(out.exec_ms > 0.0)
+      {
+         if(out.exec_ms > m_max_exec_ms)
+            m_max_exec_ms = out.exec_ms;
+         m_avg_exec_ms = ((m_avg_exec_ms * (m_total_orders - 1)) + out.exec_ms) / (double)m_total_orders;
+      }
+
+      if(out.success)
+      {
+         m_total_fills++;
+         if(out.is_partial)
+            m_total_partial_fills++;
+
+         if(out.filled_price > 0.0 && out.requested_price > 0.0 && spec.point > 0.0)
+         {
+            out_slippage_pts = is_buy_order
+                               ? ((out.filled_price - out.requested_price) / spec.point)
+                               : ((out.requested_price - out.filled_price) / spec.point);
+            if(MathAbs(out_slippage_pts) > MathAbs(m_max_slippage_pts))
+               m_max_slippage_pts = out_slippage_pts;
+            m_avg_slippage_pts = ((m_avg_slippage_pts * (m_total_fills - 1)) + out_slippage_pts) / (double)m_total_fills;
+         }
+      }
+      else
+      {
+         m_total_rejects++;
+      }
+   }
+
+   //--- Reconcile server state after TIMEOUT/CONNECTION to prevent duplicate orders
+   bool ReconcileAfterUncertainOutcome(const MqlTradeRequest &req,
+                                       const SymbolSpecInfo &spec,
+                                       const datetime send_time,
+                                       const double pre_pos_vol,
+                                       OrderResultInfo &out,
+                                       bool &out_uncertain)
+   {
+      out_uncertain = false;
+
+      // 1. SLTP modification is idempotent: check if server already has target SL/TP
+      if(req.action == TRADE_ACTION_SLTP && req.position > 0)
+      {
+         if(!PositionSelectByTicket(req.position))
+            return false;
+         const double cur_sl = PositionGetDouble(POSITION_SL);
+         const double cur_tp = PositionGetDouble(POSITION_TP);
+         if(MathAbs(cur_sl - req.sl) < spec.point * 0.5 && MathAbs(cur_tp - req.tp) < spec.point * 0.5)
+         {
+            out.success      = true;
+            out.retcode      = TRADE_RETCODE_DONE;
+            out.retcode_desc = "RECONCILED_SLTP";
+            return true;
+         }
+         out_uncertain = true;
+         return false;
+      }
+
+      // 2. Close / PartialClose: check whether position disappeared or volume decreased
+      if(req.action == TRADE_ACTION_DEAL && req.position > 0)
+      {
+         if(!PositionSelectByTicket(req.position))
+         {
+            out.success       = true;
+            out.filled_volume = pre_pos_vol;
+            out.is_partial    = (pre_pos_vol < req.volume - 1e-9);
+            out.retcode       = TRADE_RETCODE_DONE;
+            out.retcode_desc  = "RECONCILED_CLOSE";
+            return true;
+         }
+         const double cur_vol = PositionGetDouble(POSITION_VOLUME);
+         if(cur_vol < pre_pos_vol - 1e-9)
+         {
+            out.success       = true;
+            out.filled_volume = pre_pos_vol - cur_vol;
+            out.is_partial    = (out.filled_volume < req.volume - 1e-9);
+            out.retcode       = TRADE_RETCODE_DONE_PARTIAL;
+            out.retcode_desc  = "RECONCILED_PARTIAL_CLOSE";
+            return true;
+         }
+         out_uncertain = true;
+         return false;
+      }
+
+      // 3. OpenPosition: search open positions, pending orders, and recent deal history by unique tagged comment
+      if(req.action == TRADE_ACTION_DEAL && req.position == 0 && req.comment != "")
+      {
+         for(int i = PositionsTotal() - 1; i >= 0; i--)
+         {
+            const ulong pticket = PositionGetTicket(i);
+            if(pticket == 0 || !PositionSelectByTicket(pticket))
+               continue;
+            if(PositionGetString(POSITION_SYMBOL) == _Symbol &&
+               PositionGetInteger(POSITION_MAGIC) == m_magic &&
+               PositionGetString(POSITION_COMMENT) == req.comment)
+            {
+               out.success         = true;
+               out.position_ticket = pticket;
+               out.filled_volume   = PositionGetDouble(POSITION_VOLUME);
+               out.filled_price    = PositionGetDouble(POSITION_PRICE_OPEN);
+               out.is_partial      = (out.filled_volume > 0.0 && out.filled_volume < req.volume - 1e-9);
+               out.retcode         = out.is_partial ? TRADE_RETCODE_DONE_PARTIAL : TRADE_RETCODE_DONE;
+               out.retcode_desc    = "RECONCILED_OPEN_POS";
+               return true;
+            }
+         }
+
+         for(int i = OrdersTotal() - 1; i >= 0; i--)
+         {
+            const ulong oticket = OrderGetTicket(i);
+            if(oticket == 0)
+               continue;
+            if(OrderGetString(ORDER_SYMBOL) == _Symbol &&
+               OrderGetInteger(ORDER_MAGIC) == m_magic &&
+               OrderGetString(ORDER_COMMENT) == req.comment)
+            {
+               // Order is still pending/in-flight on server; do NOT send a duplicate
+               out.order_ticket = oticket;
+               out.retcode_desc = "INFLIGHT_ORDER";
+               out_uncertain    = true;
+               return false;
+            }
+         }
+
+         if(HistorySelect(send_time - 10, TimeTradeServer() + 10))
+         {
+            for(int i = HistoryDealsTotal() - 1; i >= 0; i--)
+            {
+               const ulong dticket = HistoryDealGetTicket(i);
+               if(dticket == 0)
+                  continue;
+               if(HistoryDealGetString(dticket, DEAL_SYMBOL) == _Symbol &&
+                  HistoryDealGetInteger(dticket, DEAL_MAGIC) == m_magic &&
+                  HistoryDealGetString(dticket, DEAL_COMMENT) == req.comment)
+               {
+                  out.success         = true;
+                  out.deal_ticket     = dticket;
+                  out.order_ticket    = (ulong)HistoryDealGetInteger(dticket, DEAL_ORDER);
+                  out.position_ticket = (ulong)HistoryDealGetInteger(dticket, DEAL_POSITION_ID);
+                  out.filled_volume   = HistoryDealGetDouble(dticket, DEAL_VOLUME);
+                  out.filled_price    = HistoryDealGetDouble(dticket, DEAL_PRICE);
+                  out.is_partial      = (out.filled_volume > 0.0 && out.filled_volume < req.volume - 1e-9);
+                  out.retcode         = out.is_partial ? TRADE_RETCODE_DONE_PARTIAL : TRADE_RETCODE_DONE;
+                  out.retcode_desc    = "RECONCILED_OPEN_DEAL";
+                  return true;
+               }
+            }
+         }
+
+         out_uncertain = true;
+         return false;
+      }
+
+      out_uncertain = true;
+      return false;
    }
 
    bool SendWithRetries(MqlTradeRequest &req,
@@ -71,12 +283,18 @@ private:
                         const bool refresh_price_on_retry,
                         const bool is_buy_market_price,
                         const string action_label,
+                        CRiskManager &risk_mgr,
                         OrderResultInfo &out)
    {
       out.Reset();
       out.action_label     = action_label;
       out.requested_volume = req.volume;
       out.requested_price  = req.price;
+
+      const ulong start_us = GetMicrosecondCount();
+      double pre_pos_vol = 0.0;
+      if(req.position > 0 && PositionSelectByTicket(req.position))
+         pre_pos_vol = PositionGetDouble(POSITION_VOLUME);
 
       MqlTradeCheckResult check_res;
       MqlTradeResult      res;
@@ -86,6 +304,18 @@ private:
          ZeroMemory(check_res);
          ZeroMemory(res);
 
+         // If closing/modifying, verify position still exists before each attempt
+         if(req.position > 0 && !PositionSelectByTicket(req.position))
+         {
+            out.retcode_desc = "POSITION_ALREADY_CLOSED";
+            out.retries_used = attempt;
+            out.exec_ms      = (double)(GetMicrosecondCount() - start_us) / 1000.0;
+            out.executed_at  = TimeTradeServer();
+            double slip = 0.0;
+            RecordTelemetry(out, is_buy_market_price, spec, slip);
+            return false;
+         }
+
          if(attempt > 0 && refresh_price_on_retry)
          {
             MqlTick tick;
@@ -93,6 +323,17 @@ private:
             {
                req.price = NormalizePrice(is_buy_market_price ? tick.ask : tick.bid, spec);
                out.requested_price = req.price;
+            }
+            if(req.action == TRADE_ACTION_DEAL && req.position == 0 && !ValidateStopsForRequest(req, spec))
+            {
+               out.retcode      = TRADE_RETCODE_INVALID_STOPS;
+               out.retcode_desc = "INVALID_STOPS_ON_RETRY";
+               out.retries_used = attempt;
+               out.exec_ms      = (double)(GetMicrosecondCount() - start_us) / 1000.0;
+               out.executed_at  = TimeTradeServer();
+               double slip = 0.0;
+               RecordTelemetry(out, is_buy_market_price, spec, slip);
+               return false;
             }
          }
 
@@ -103,10 +344,14 @@ private:
             out.retcode_desc = RetcodeToString(check_res.retcode);
             out.last_error   = GetLastError();
             out.retries_used = attempt;
+            out.exec_ms      = (double)(GetMicrosecondCount() - start_us) / 1000.0;
             out.executed_at  = TimeTradeServer();
+            double slip = 0.0;
+            RecordTelemetry(out, is_buy_market_price, spec, slip);
             return false;
          }
 
+         const datetime send_time = TimeTradeServer();
          ResetLastError();
          const bool sent = OrderSend(req, res);
          out.order_ticket = res.order;
@@ -121,26 +366,69 @@ private:
 
          if(sent && (res.retcode == TRADE_RETCODE_DONE || res.retcode == TRADE_RETCODE_DONE_PARTIAL))
          {
-            out.success = true;
+            out.success    = true;
+            out.is_partial = (res.retcode == TRADE_RETCODE_DONE_PARTIAL ||
+                              (out.filled_volume > 0.0 && out.filled_volume < req.volume - 1e-9));
+            out.exec_ms    = (double)(GetMicrosecondCount() - start_us) / 1000.0;
+            double slip = 0.0;
+            RecordTelemetry(out, is_buy_market_price, spec, slip);
+            out.slippage_points = slip;
             return true;
          }
 
-         if(!IsRetryableRetcode(res.retcode) || attempt >= m_max_retries)
+         // On TIMEOUT / CONNECTION / unknown outcome: reconcile server state, NEVER blind-retry
+         if(IsUncertainRetcode(res.retcode) || !sent)
+         {
+            bool uncertain = false;
+            if(ReconcileAfterUncertainOutcome(req, spec, send_time, pre_pos_vol, out, uncertain))
+            {
+               out.exec_ms = (double)(GetMicrosecondCount() - start_us) / 1000.0;
+               double slip = 0.0;
+               RecordTelemetry(out, is_buy_market_price, spec, slip);
+               out.slippage_points = slip;
+               return true;
+            }
+            if(uncertain)
+               risk_mgr.SetStateUncertain(true);
+            out.exec_ms = (double)(GetMicrosecondCount() - start_us) / 1000.0;
+            double slip = 0.0;
+            RecordTelemetry(out, is_buy_market_price, spec, slip);
             return false;
+         }
+
+         if(!IsRetryableRetcode(res.retcode) || attempt >= m_max_retries)
+         {
+            out.exec_ms = (double)(GetMicrosecondCount() - start_us) / 1000.0;
+            double slip = 0.0;
+            RecordTelemetry(out, is_buy_market_price, spec, slip);
+            return false;
+         }
 
          Sleep(m_retry_sleep_ms);
       }
 
+      out.exec_ms = (double)(GetMicrosecondCount() - start_us) / 1000.0;
+      double slip = 0.0;
+      RecordTelemetry(out, is_buy_market_price, spec, slip);
       return false;
    }
 
 public:
    CExecutionEngine()
    {
-      m_magic            = OB_DEFAULT_MAGIC_NUMBER;
-      m_max_retries      = 3;
-      m_deviation_points = 20;
-      m_retry_sleep_ms   = 150;
+      m_magic               = OB_DEFAULT_MAGIC_NUMBER;
+      m_max_retries         = 3;
+      m_deviation_points    = 20;
+      m_retry_sleep_ms      = 150;
+      m_req_seq             = 0;
+      m_total_orders        = 0;
+      m_total_fills         = 0;
+      m_total_partial_fills = 0;
+      m_total_rejects       = 0;
+      m_avg_exec_ms         = 0.0;
+      m_max_exec_ms         = 0.0;
+      m_avg_slippage_pts    = 0.0;
+      m_max_slippage_pts    = 0.0;
    }
 
    void Init(const long magic, const int max_retries = 3, const int deviation_points = 20)
@@ -221,10 +509,18 @@ public:
       req.tp           = NormalizePrice(tp, spec);
       req.deviation    = (ulong)m_deviation_points;
       req.type_filling = ResolveFillingMode();
-      req.comment      = comment;
+      req.comment      = BuildTaggedComment(comment);
+
+      if(!ValidateStopsForRequest(req, spec))
+      {
+         out.retcode      = TRADE_RETCODE_INVALID_STOPS;
+         out.retcode_desc = "INVALID_STOPS";
+         risk_mgr.RecordExecutionError();
+         return false;
+      }
 
       const bool ok = SendWithRetries(req, spec, true, is_buy,
-                                      is_buy ? "OPEN_BUY" : "OPEN_SELL", out);
+                                      is_buy ? "OPEN_BUY" : "OPEN_SELL", risk_mgr, out);
       if(ok)
       {
          risk_mgr.RecordExecutionSuccess();
@@ -286,9 +582,9 @@ public:
       req.price        = NormalizePrice(close_with_buy ? tick.ask : tick.bid, spec);
       req.deviation    = (ulong)m_deviation_points;
       req.type_filling = ResolveFillingMode();
-      req.comment      = comment;
+      req.comment      = BuildTaggedComment(comment);
 
-      const bool ok = SendWithRetries(req, spec, true, close_with_buy, "CLOSE_POS", out);
+      const bool ok = SendWithRetries(req, spec, true, close_with_buy, "CLOSE_POS", risk_mgr, out);
       out.position_ticket = ticket;
       if(ok) risk_mgr.RecordExecutionSuccess();
       else   risk_mgr.RecordExecutionError();
@@ -352,9 +648,9 @@ public:
       req.price        = NormalizePrice(close_with_buy ? tick.ask : tick.bid, spec);
       req.deviation    = (ulong)m_deviation_points;
       req.type_filling = ResolveFillingMode();
-      req.comment      = comment;
+      req.comment      = BuildTaggedComment(comment);
 
-      const bool ok = SendWithRetries(req, spec, true, close_with_buy, "PARTIAL_CLOSE", out);
+      const bool ok = SendWithRetries(req, spec, true, close_with_buy, "PARTIAL_CLOSE", risk_mgr, out);
       out.position_ticket = ticket;
       if(ok)
       {
@@ -411,7 +707,7 @@ public:
       req.sl       = norm_sl;
       req.tp       = norm_tp;
 
-      const bool ok = SendWithRetries(req, spec, false, false, "MODIFY_SLTP", out);
+      const bool ok = SendWithRetries(req, spec, false, false, "MODIFY_SLTP", risk_mgr, out);
       out.position_ticket = ticket;
       if(ok) risk_mgr.RecordExecutionSuccess();
       else   risk_mgr.RecordExecutionError();
@@ -440,6 +736,17 @@ public:
       }
       return closed_count;
    }
+
+   //--- Execution quality telemetry accessors
+   int    GetTotalOrders()        const { return m_total_orders; }
+   int    GetTotalFills()         const { return m_total_fills; }
+   int    GetTotalPartialFills()  const { return m_total_partial_fills; }
+   int    GetTotalRejects()       const { return m_total_rejects; }
+   double GetAvgExecMs()          const { return m_avg_exec_ms; }
+   double GetMaxExecMs()          const { return m_max_exec_ms; }
+   double GetAvgSlippagePoints()  const { return m_avg_slippage_pts; }
+   double GetMaxSlippagePoints()  const { return m_max_slippage_pts; }
+   double GetRejectRatePct()      const { return (m_total_orders > 0) ? ((double)m_total_rejects / (double)m_total_orders) * 100.0 : 0.0; }
 };
 
 #endif // __OB_MAAT_EXECUTION_MQH__

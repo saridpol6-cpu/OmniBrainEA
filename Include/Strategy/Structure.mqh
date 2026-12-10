@@ -12,25 +12,26 @@ class CStructureStrategy
 {
 private:
    ENUM_TIMEFRAMES m_tf;
-   int             m_atr_handle;
-
    datetime        m_cached_bar_time;
    bool            m_cache_valid;
    MqlRates        m_rates[];
-   double          m_atr_b[];
+   double          m_atr_val;
+   string          m_last_reject_reason;
 
-   void ReleaseHandles()
+   bool Reject(const string reason)
    {
-      if(m_atr_handle != INVALID_HANDLE) { IndicatorRelease(m_atr_handle); m_atr_handle = INVALID_HANDLE; }
+      m_last_reject_reason = reason;
+      return false;
    }
 
 public:
    CStructureStrategy()
    {
-      m_tf              = PERIOD_M15;
-      m_atr_handle      = INVALID_HANDLE;
-      m_cached_bar_time = 0;
-      m_cache_valid     = false;
+      m_tf                 = PERIOD_M15;
+      m_cached_bar_time    = 0;
+      m_cache_valid        = false;
+      m_atr_val            = 0.0;
+      m_last_reject_reason = "";
    }
 
    ~CStructureStrategy()
@@ -41,18 +42,19 @@ public:
    bool Init(const ENUM_TIMEFRAMES tf = PERIOD_M15)
    {
       Deinit();
-      m_tf         = tf;
-      m_atr_handle = iATR(_Symbol, m_tf, 14);
-      if(m_atr_handle == INVALID_HANDLE)
-         return false;
+      m_tf = tf;
       return true;
    }
 
+   int    GetHandleCount()      const { return 0; }
+   string GetLastRejectReason() const { return m_last_reject_reason; }
+
    void Deinit()
    {
-      ReleaseHandles();
-      m_cached_bar_time = 0;
-      m_cache_valid     = false;
+      m_cached_bar_time    = 0;
+      m_cache_valid        = false;
+      m_atr_val            = 0.0;
+      m_last_reject_reason = "";
    }
 
    bool Evaluate(const SymbolSpecInfo &spec,
@@ -64,27 +66,31 @@ public:
                  StrategyCandidate &out)
    {
       out.Reset();
+      m_last_reject_reason = "";
 
       if(!spec.is_valid || spec.point <= 0.0 || !regime.data_ready || regime.is_abnormal)
-         return false;
-      if(mtf.blocks_signals || !mtf.m15.has_history)
-         return false;
+         return Reject("REGIME_OR_SPEC_INVALID");
+      if(mtf.blocks_signals || !mtf.h1.has_history)
+         return Reject("MTF_NOT_READY");
       if(regime.regime == REGIME_ABNORMAL || regime.regime == REGIME_UNKNOWN)
-         return false;
+         return Reject("REGIME_BLOCKED");
 
       const int bars_needed = 50;
       const datetime cur_bar = iTime(_Symbol, m_tf, 0);
       if(!m_cache_valid || cur_bar <= 0 || cur_bar != m_cached_bar_time)
       {
          m_cache_valid = false;
-         if(Bars(_Symbol, m_tf) < bars_needed || BarsCalculated(m_atr_handle) < bars_needed)
-            return false;
+         if(Bars(_Symbol, m_tf) < bars_needed)
+            return Reject("INSUFFICIENT_BARS");
 
          ArraySetAsSeries(m_rates, true);
-         ArraySetAsSeries(m_atr_b, true);
+         const int copied = CopyRates(_Symbol, m_tf, 0, bars_needed, m_rates);
+         if(copied < bars_needed)
+            return Reject("COPY_RATES_FAIL");
 
-         if(CopyRates(_Symbol, m_tf, 0, bars_needed, m_rates) < bars_needed) return false;
-         if(CopyBuffer(m_atr_handle, 0, 0, 5, m_atr_b) < 5)                  return false;
+         m_atr_val = CRegimeEngine::ComputeWilderATR(m_rates, copied, 14);
+         if(m_atr_val <= 0.0)
+            return Reject("ATR_ZERO");
 
          if(cur_bar > 0)
          {
@@ -93,9 +99,9 @@ public:
          }
       }
 
-      const double atr = m_atr_b[1];
+      const double atr = m_atr_val;
       if(atr <= 0.0)
-         return false;
+         return Reject("ATR_ZERO");
 
       const double min_r      = MathMax(1.8, profile.min_expected_r);
       const double spread_pts = (ask > bid && spec.point > 0.0) ? ((ask - bid) / spec.point) : 0.0;
@@ -127,7 +133,7 @@ public:
       }
 
       if(last_swing_high <= 0.0 || last_swing_low <= 0.0)
-         return false;
+         return Reject("NO_SWING_FOUND");
 
       // Detect recent FVG (bars 1..5)
       bool has_bull_fvg = false;
@@ -158,11 +164,11 @@ public:
          const double sl     = NormalizeDouble(MathMax(entry - 2.0 * atr, MathMin(entry - 1.0 * atr, sl_ref)), spec.digits);
          const double risk   = entry - sl;
          if(risk <= spec.point)
-            return false;
+            return Reject("RISK_TOO_SMALL");
 
          const double tp_dist = MathMax(min_r * risk, profile.default_tp_atr_mult * atr);
          if(spread_pts > 0.0 && (tp_dist / spec.point) < 3.0 * spread_pts)
-            return false;
+            return Reject("TP_BELOW_3X_SPREAD");
          const double tp = NormalizeDouble(entry + tp_dist, spec.digits);
 
          out.direction     = DIR_BUY;
@@ -179,6 +185,7 @@ public:
          out.invalidation  = StringFormat("Close below %.5f (swing/sweep low)", sl);
          out.bar_time      = m_rates[1].time;
          out.is_valid      = (out.expected_r >= min_r);
+         if(!out.is_valid) m_last_reject_reason = "EXP_R_LOW";
          return out.is_valid;
       }
 
@@ -198,11 +205,11 @@ public:
          const double sl     = NormalizeDouble(MathMin(entry + 2.0 * atr, MathMax(entry + 1.0 * atr, sl_ref)), spec.digits);
          const double risk   = sl - entry;
          if(risk <= spec.point)
-            return false;
+            return Reject("RISK_TOO_SMALL");
 
          const double tp_dist = MathMax(min_r * risk, profile.default_tp_atr_mult * atr);
          if(spread_pts > 0.0 && (tp_dist / spec.point) < 3.0 * spread_pts)
-            return false;
+            return Reject("TP_BELOW_3X_SPREAD");
          const double tp = NormalizeDouble(entry - tp_dist, spec.digits);
 
          out.direction     = DIR_SELL;
@@ -219,10 +226,11 @@ public:
          out.invalidation  = StringFormat("Close above %.5f (swing/sweep high)", sl);
          out.bar_time      = m_rates[1].time;
          out.is_valid      = (out.expected_r >= min_r);
+         if(!out.is_valid) m_last_reject_reason = "EXP_R_LOW";
          return out.is_valid;
       }
 
-      return false;
+      return Reject("NO_STRUCTURE_SETUP");
    }
 };
 

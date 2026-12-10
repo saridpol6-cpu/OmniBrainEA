@@ -23,6 +23,8 @@ private:
    ENUM_TIMEFRAMES m_tf;
    bool            m_initialized;
    string          m_last_error;
+   int             m_last_clipped_count;
+   double          m_last_drift_ratio;
 
    // Cached indicator handles (strictly _Symbol)
    int             m_h_atr;
@@ -36,13 +38,22 @@ private:
    int             m_h_h1_ema50;
    int             m_h_h1_atr;
 
-   double          ClampFeature(const double val) const
+   double          ClampFeature(const double val, int &clipped_count) const
    {
       if(!MathIsValidNumber(val))
+      {
+         clipped_count++;
          return 0.0;
-      if(val < OB_AI_FEATURE_CLIP_MIN) return OB_AI_FEATURE_CLIP_MIN;
-      if(val > OB_AI_FEATURE_CLIP_MAX) return OB_AI_FEATURE_CLIP_MAX;
+      }
+      if(val < OB_AI_FEATURE_CLIP_MIN) { clipped_count++; return OB_AI_FEATURE_CLIP_MIN; }
+      if(val > OB_AI_FEATURE_CLIP_MAX) { clipped_count++; return OB_AI_FEATURE_CLIP_MAX; }
       return val;
+   }
+
+   double          ClampFeature(const double val) const
+   {
+      int dummy = 0;
+      return ClampFeature(val, dummy);
    }
 
    bool            ReadBuffer(const int handle, const int buffer_idx, const int start_pos, const int count, double &dst[])
@@ -83,9 +94,11 @@ private:
 public:
                    CAIFeatureExtractor()
    {
-      m_tf          = PERIOD_CURRENT;
-      m_initialized = false;
-      m_last_error  = "";
+      m_tf                 = PERIOD_CURRENT;
+      m_initialized        = false;
+      m_last_error         = "";
+      m_last_clipped_count = 0;
+      m_last_drift_ratio   = 0.0;
       m_h_atr       = INVALID_HANDLE;
       m_h_ema20     = INVALID_HANDLE;
       m_h_ema50     = INVALID_HANDLE;
@@ -154,6 +167,8 @@ public:
    string          GetSchemaVersion() const { return OB_AI_FEATURE_SCHEMA_VERSION; }
    string          GetLastErrorText() const { return m_last_error; }
    bool            IsInitialized() const    { return m_initialized; }
+   int             GetLastClippedCount() const { return m_last_clipped_count; }
+   double          GetLastDriftRatio() const   { return m_last_drift_ratio; }
 
    // Build 24 normalized market features from closed bars (shift >= 1)
    bool            ExtractMarketFeatures(float &out_features[])
@@ -214,7 +229,8 @@ public:
 
       double bar_range = MathMax(rates[0].high - rates[0].low, point);
       double bb_half   = MathMax(0.5 * (bb_upper[0] - bb_lower[0]), point);
-      double spread_pts= (double)SymbolInfoInteger(_Symbol, SYMBOL_SPREAD);
+      // DEF-009: Use closed bar's historical spread to match training feature df["spread"]
+      double spread_pts= (rates[0].spread > 0) ? (double)rates[0].spread : (double)SymbolInfoInteger(_Symbol, SYMBOL_SPREAD);
       double spread_px = spread_pts * point;
 
       MqlDateTime dt;
@@ -222,31 +238,34 @@ public:
       double hour_rad = 2.0 * M_PI * ((double)dt.hour / 24.0);
       double h1_atr0  = MathMax(h1_atr[0], point);
 
+      int clipped = 0;
       ArrayResize(out_features, OB_AI_MARKET_FEATURE_COUNT);
-      out_features[0]  = (float)ClampFeature((rates[0].close - rates[1].close) / atr_cur);
-      out_features[1]  = (float)ClampFeature((rates[0].close - rates[3].close) / atr_cur);
-      out_features[2]  = (float)ClampFeature((rates[0].close - rates[10].close) / atr_cur);
-      out_features[3]  = (float)ClampFeature((close0 - ema20[0]) / atr_cur);
-      out_features[4]  = (float)ClampFeature((close0 - ema50[0]) / atr_cur);
-      out_features[5]  = (float)ClampFeature((close0 - ema200[0]) / atr_cur);
-      out_features[6]  = (float)ClampFeature((ema20[0] - ema50[0]) / atr_cur);
-      out_features[7]  = (float)ClampFeature((ema20[0] - ema20[3]) / (3.0 * atr_cur));
-      out_features[8]  = (float)ClampFeature((rsi[0] - 50.0) / 25.0);
-      out_features[9]  = (float)ClampFeature((adx_main[0] - 25.0) / 15.0);
-      out_features[10] = (float)ClampFeature((adx_plus[0] - adx_minus[0]) / 50.0);
-      out_features[11] = (float)ClampFeature((atr_cur / close0) * 100.0);
-      out_features[12] = (float)ClampFeature((atr_cur / atr_mean) - 1.0);
-      out_features[13] = (float)ClampFeature(((bb_upper[0] - bb_lower[0]) / close0) * 100.0);
-      out_features[14] = (float)ClampFeature((close0 - bb_mid[0]) / bb_half);
-      out_features[15] = (float)ClampFeature((bar_range / atr_cur) - 1.0);
-      out_features[16] = (float)ClampFeature((rates[0].close - rates[0].open) / bar_range);
-      out_features[17] = (float)ClampFeature((rates[0].high - MathMax(rates[0].open, rates[0].close)) / bar_range);
-      out_features[18] = (float)ClampFeature((MathMin(rates[0].open, rates[0].close) - rates[0].low) / bar_range);
-      out_features[19] = (float)ClampFeature(spread_px / atr_cur);
-      out_features[20] = (float)ClampFeature(((double)rates[0].tick_volume / vol_mean) - 1.0);
-      out_features[21] = (float)ClampFeature((h1_ema20[0] - h1_ema50[0]) / h1_atr0);
-      out_features[22] = (float)ClampFeature(MathSin(hour_rad));
-      out_features[23] = (float)ClampFeature(MathCos(hour_rad));
+      out_features[0]  = (float)ClampFeature((rates[0].close - rates[1].close) / atr_cur, clipped);
+      out_features[1]  = (float)ClampFeature((rates[0].close - rates[3].close) / atr_cur, clipped);
+      out_features[2]  = (float)ClampFeature((rates[0].close - rates[10].close) / atr_cur, clipped);
+      out_features[3]  = (float)ClampFeature((close0 - ema20[0]) / atr_cur, clipped);
+      out_features[4]  = (float)ClampFeature((close0 - ema50[0]) / atr_cur, clipped);
+      out_features[5]  = (float)ClampFeature((close0 - ema200[0]) / atr_cur, clipped);
+      out_features[6]  = (float)ClampFeature((ema20[0] - ema50[0]) / atr_cur, clipped);
+      out_features[7]  = (float)ClampFeature((ema20[0] - ema20[3]) / (3.0 * atr_cur), clipped);
+      out_features[8]  = (float)ClampFeature((rsi[0] - 50.0) / 25.0, clipped);
+      out_features[9]  = (float)ClampFeature((adx_main[0] - 25.0) / 15.0, clipped);
+      out_features[10] = (float)ClampFeature((adx_plus[0] - adx_minus[0]) / 50.0, clipped);
+      out_features[11] = (float)ClampFeature((atr_cur / close0) * 100.0, clipped);
+      out_features[12] = (float)ClampFeature((atr_cur / atr_mean) - 1.0, clipped);
+      out_features[13] = (float)ClampFeature(((bb_upper[0] - bb_lower[0]) / close0) * 100.0, clipped);
+      out_features[14] = (float)ClampFeature((close0 - bb_mid[0]) / bb_half, clipped);
+      out_features[15] = (float)ClampFeature((bar_range / atr_cur) - 1.0, clipped);
+      out_features[16] = (float)ClampFeature((rates[0].close - rates[0].open) / bar_range, clipped);
+      out_features[17] = (float)ClampFeature((rates[0].high - MathMax(rates[0].open, rates[0].close)) / bar_range, clipped);
+      out_features[18] = (float)ClampFeature((MathMin(rates[0].open, rates[0].close) - rates[0].low) / bar_range, clipped);
+      out_features[19] = (float)ClampFeature(spread_px / atr_cur, clipped);
+      out_features[20] = (float)ClampFeature(((double)rates[0].tick_volume / vol_mean) - 1.0, clipped);
+      out_features[21] = (float)ClampFeature((h1_ema20[0] - h1_ema50[0]) / h1_atr0, clipped);
+      out_features[22] = (float)ClampFeature(MathSin(hour_rad), clipped);
+      out_features[23] = (float)ClampFeature(MathCos(hour_rad), clipped);
+      m_last_clipped_count = clipped;
+      m_last_drift_ratio   = (double)clipped / (double)OB_AI_MARKET_FEATURE_COUNT;
 
       for(int i = 0; i < OB_AI_MARKET_FEATURE_COUNT; i++)
       {

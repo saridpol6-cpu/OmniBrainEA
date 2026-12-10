@@ -181,6 +181,72 @@ public:
       m_cached_base.Reset();
    }
 
+   int GetHandleCount() const
+   {
+      int c = 0;
+      if(m_adx_handle != INVALID_HANDLE)      c++;
+      if(m_ema_fast_handle != INVALID_HANDLE) c++;
+      if(m_ema_slow_handle != INVALID_HANDLE) c++;
+      if(m_atr_handle != INVALID_HANDLE)      c++;
+      return c;
+   }
+
+   //--- Shared lightweight Wilder ATR(14) on closed bars [1..] from series MqlRates
+   static double ComputeWilderATR(const MqlRates &rates[], const int total_bars, const int period = 14)
+   {
+      if(total_bars < period + 2)
+         return 0.0;
+
+      const int oldest = total_bars - 2;
+      double sum_tr = 0.0;
+      for(int k = oldest; k > oldest - period; k--)
+      {
+         const double hl = rates[k].high - rates[k].low;
+         const double hc = MathAbs(rates[k].high - rates[k + 1].close);
+         const double lc = MathAbs(rates[k].low  - rates[k + 1].close);
+         sum_tr += MathMax(hl, MathMax(hc, lc));
+      }
+      double atr = sum_tr / (double)period;
+
+      for(int k = oldest - period; k >= 1; k--)
+      {
+         const double hl = rates[k].high - rates[k].low;
+         const double hc = MathAbs(rates[k].high - rates[k + 1].close);
+         const double lc = MathAbs(rates[k].low  - rates[k + 1].close);
+         const double tr = MathMax(hl, MathMax(hc, lc));
+         atr = (atr * (double)(period - 1) + tr) / (double)period;
+      }
+      return atr;
+   }
+
+   //--- Shared lightweight EMA on closed bars [1..] from series MqlRates (returns bar[1] and bar[shift_out])
+   static bool ComputeEMA(const MqlRates &rates[], const int total_bars, const int period,
+                          double &out_bar1, double &out_bar_shift, const int shift_idx = 3)
+   {
+      out_bar1 = 0.0;
+      out_bar_shift = 0.0;
+      if(total_bars < period + shift_idx + 2 || period <= 0)
+         return false;
+
+      const int oldest = total_bars - 1;
+      double sum = 0.0;
+      for(int k = oldest; k > oldest - period; k--)
+         sum += rates[k].close;
+
+      double ema = sum / (double)period;
+      const double alpha = 2.0 / ((double)period + 1.0);
+
+      for(int k = oldest - period; k >= 1; k--)
+      {
+         ema = alpha * rates[k].close + (1.0 - alpha) * ema;
+         if(k == shift_idx)
+            out_bar_shift = ema;
+         if(k == 1)
+            out_bar1 = ema;
+      }
+      return (out_bar1 > 0.0);
+   }
+
    bool Evaluate(const SymbolSpecInfo &spec,
                  const AssetProfileConfig &profile,
                  const AIStatusInfo &ai,
@@ -363,7 +429,8 @@ public:
       {
          out.raw_regime = REGIME_SIDEWAY;
       }
-      else if(ai.status == STATUS_ACTIVE && ai.ai_regime != REGIME_UNKNOWN && ai.ai_regime != REGIME_ABNORMAL)
+      else if(ai.status == STATUS_ACTIVE && ai.prob_margin >= OB_AI_MIN_EDGE_MARGIN &&
+              ai.ai_regime != REGIME_UNKNOWN && ai.ai_regime != REGIME_ABNORMAL)
       {
          // Advisory AI tie-breaker when indicators are transitional
          out.raw_regime = ai.ai_regime;

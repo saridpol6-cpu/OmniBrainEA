@@ -34,14 +34,18 @@ private:
                           const AssetProfileConfig &profile,
                           const double spread_points,
                           StrategyCandidate &best_buy,
+                          double &best_buy_rank,
                           StrategyCandidate &best_sell,
+                          double &best_sell_rank,
                           int &buy_count,
                           int &sell_count)
    {
       if(!cand.is_valid || cand.direction == DIR_NONE || weight <= 0.0)
          return;
 
-      const double min_r = MathMax(1.8, profile.min_expected_r);
+      const double min_r = (cand.strategy_name == "MEAN_REVERSION")
+                           ? 1.25
+                           : MathMax(1.8, profile.min_expected_r);
       if(cand.expected_r < min_r)
          return;
 
@@ -52,19 +56,28 @@ private:
             return;
       }
 
-      cand.score = MathMax(0.0, MathMin(100.0, cand.score * weight));
+      // Use profile weight for ranking/tie-breaking and gentle score bias without locking out valid setups
+      const double weight_bias = MathMax(-4.0, MathMin(6.0, (weight - 1.0) * 12.0));
+      cand.score = MathMax(0.0, MathMin(100.0, cand.score + weight_bias));
+      const double rank_score = cand.score * weight;
 
       if(cand.direction == DIR_BUY)
       {
          buy_count++;
-         if(!best_buy.is_valid || cand.score > best_buy.score)
-            best_buy = cand;
+         if(!best_buy.is_valid || rank_score > best_buy_rank)
+         {
+            best_buy      = cand;
+            best_buy_rank = rank_score;
+         }
       }
       else if(cand.direction == DIR_SELL)
       {
          sell_count++;
-         if(!best_sell.is_valid || cand.score > best_sell.score)
-            best_sell = cand;
+         if(!best_sell.is_valid || rank_score > best_sell_rank)
+         {
+            best_sell      = cand;
+            best_sell_rank = rank_score;
+         }
       }
    }
 
@@ -177,31 +190,44 @@ public:
       StrategyCandidate best_buy, best_sell;
       best_buy.Reset();
       best_sell.Reset();
+      double best_buy_rank = 0.0, best_sell_rank = 0.0;
       int buy_count = 0, sell_count = 0;
 
-      ConsiderCandidate(c_trend, profile.weight_trend,     spec, profile, spread_points, best_buy, best_sell, buy_count, sell_count);
-      ConsiderCandidate(c_mr,    profile.weight_mr,        spec, profile, spread_points, best_buy, best_sell, buy_count, sell_count);
-      ConsiderCandidate(c_brk,   profile.weight_breakout,  spec, profile, spread_points, best_buy, best_sell, buy_count, sell_count);
-      ConsiderCandidate(c_str,   profile.weight_structure, spec, profile, spread_points, best_buy, best_sell, buy_count, sell_count);
+      ConsiderCandidate(c_trend, profile.weight_trend,     spec, profile, spread_points, best_buy, best_buy_rank, best_sell, best_sell_rank, buy_count, sell_count);
+      ConsiderCandidate(c_mr,    profile.weight_mr,        spec, profile, spread_points, best_buy, best_buy_rank, best_sell, best_sell_rank, buy_count, sell_count);
+      ConsiderCandidate(c_brk,   profile.weight_breakout,  spec, profile, spread_points, best_buy, best_buy_rank, best_sell, best_sell_rank, buy_count, sell_count);
+      ConsiderCandidate(c_str,   profile.weight_structure, spec, profile, spread_points, best_buy, best_buy_rank, best_sell, best_sell_rank, buy_count, sell_count);
 
       if(buy_count == 0 && sell_count == 0)
       {
-         out_signal.rationale = StringFormat("NO_SETUP in %s regime (MTF=%s)",
+         out_signal.rationale = StringFormat("NO_SETUP in %s (MTF=%s | T:%s MR:%s B:%s S:%s)",
                                              RegimeToString(m_last_regime.regime),
-                                             m_last_mtf.bias_label);
+                                             m_last_mtf.bias_label,
+                                             m_trend.GetLastRejectReason(),
+                                             m_mean_rev.GetLastRejectReason(),
+                                             m_breakout.GetLastRejectReason(),
+                                             m_structure.GetLastRejectReason());
          return false;
       }
 
       StrategyCandidate chosen;
       chosen.Reset();
-      bool has_conflict = (buy_count > 0 && sell_count > 0);
+
+      // Exempt MeanReversion range-fade from triggering a directional conflict penalty against Breakout/Structure
+      const bool dir_buy  = (c_trend.is_valid && c_trend.direction == DIR_BUY)  ||
+                            (c_brk.is_valid   && c_brk.direction   == DIR_BUY)  ||
+                            (c_str.is_valid   && c_str.direction   == DIR_BUY);
+      const bool dir_sell = (c_trend.is_valid && c_trend.direction == DIR_SELL) ||
+                            (c_brk.is_valid   && c_brk.direction   == DIR_SELL) ||
+                            (c_str.is_valid   && c_str.direction   == DIR_SELL);
+      const bool has_conflict = (dir_buy && dir_sell);
 
       if(buy_count > 0 && sell_count == 0)
          chosen = best_buy;
       else if(sell_count > 0 && buy_count == 0)
          chosen = best_sell;
       else
-         chosen = (best_buy.score >= best_sell.score) ? best_buy : best_sell;
+         chosen = (best_buy_rank >= best_sell_rank) ? best_buy : best_sell;
 
       double conf = chosen.score;
 
@@ -259,6 +285,7 @@ public:
       {
          out_signal.direction = chosen.direction;
          out_signal.is_valid  = false; // Observe only, not a RiskGate entry candidate
+         out_signal.rationale = StringFormat("OBSERVE (conf=%.1f): %s", conf, chosen.rationale);
          return false;
       }
 
@@ -267,6 +294,12 @@ public:
       return true;
    }
 
+   int              GetHandleCount()  const
+   {
+      return m_regime_engine.GetHandleCount() + m_mtf_analyzer.GetHandleCount() +
+             m_trend.GetHandleCount() + m_mean_rev.GetHandleCount() +
+             m_breakout.GetHandleCount() + m_structure.GetHandleCount();
+   }
    RegimeSnapshot   GetLastRegime()   const { return m_last_regime; }
    MTFContext       GetLastMTF()      const { return m_last_mtf; }
    ENUM_REGIME_TYPE GetRegimeType()   const { return m_last_regime.regime; }

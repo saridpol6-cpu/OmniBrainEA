@@ -33,6 +33,7 @@ private:
    int               m_bars_m5;
    int               m_bars_h1;
    int               m_horizon;
+   ENUM_TIMEFRAMES   m_entry_tf;
    string            m_python_path;
    string            m_train_script;
    string            m_dir_file;
@@ -241,6 +242,7 @@ public:
       m_bars_m5           = 20000;
       m_bars_h1           = 2500;
       m_horizon           = 6;
+      m_entry_tf          = PERIOD_M5;
       m_python_path       = "python";
       m_train_script      = "Training\\train_watcher.py";
       m_dir_file          = "";
@@ -253,12 +255,14 @@ public:
 
    void              Configure(const int m5_bars = 20000, const int h1_bars = 2500,
                                const int horizon = 6, const int timeout_sec = 120,
-                               const string python_path = "", const string script_path = "")
+                               const string python_path = "", const string script_path = "",
+                               const ENUM_TIMEFRAMES entry_tf = PERIOD_M5)
    {
       m_bars_m5     = MathMax(500, m5_bars);
       m_bars_h1     = MathMax(100, h1_bars);
       m_horizon     = MathMax(1, horizon);
       m_timeout_sec = MathMax(15, timeout_sec);
+      m_entry_tf    = (entry_tf == PERIOD_CURRENT) ? Period() : entry_tf;
       if(StringLen(python_path) > 0)
          m_python_path = python_path;
       if(StringLen(script_path) > 0)
@@ -296,7 +300,7 @@ public:
       m_last_error  = "";
 
       int m5_count = 0, h1_count = 0;
-      if(!ExportRatesCSV(OB_TRAIN_M5_CSV, PERIOD_M5, m_bars_m5, m5_count))
+      if(!ExportRatesCSV(OB_TRAIN_M5_CSV, m_entry_tf, m_bars_m5, m5_count))
       {
          m_status      = TRAIN_ERROR;
          m_status_text = "Export M5 failed";

@@ -448,6 +448,131 @@ public:
       return base_prefix + version_suffix;
    }
 
+   // Extract a JSON object block "{...}" for a given key starting from search_from
+   static bool        ExtractJsonObjectBlock(const string &txt, const string key, const int search_from, string &out_block)
+   {
+      out_block = "";
+      const string needle = "\"" + key + "\"";
+      const int pos = StringFind(txt, needle, search_from);
+      if(pos < 0)
+         return false;
+      const int colon = StringFind(txt, ":", pos + StringLen(needle));
+      if(colon < 0)
+         return false;
+      const int brace_start = StringFind(txt, "{", colon + 1);
+      if(brace_start < 0)
+         return false;
+
+      const int len = StringLen(txt);
+      int depth = 0;
+      bool in_str = false;
+      for(int i = brace_start; i < len; i++)
+      {
+         ushort ch = StringGetCharacter(txt, i);
+         if(ch == '"' && (i == 0 || StringGetCharacter(txt, i - 1) != '\\'))
+            in_str = !in_str;
+         if(in_str)
+            continue;
+         if(ch == '{')
+            depth++;
+         else if(ch == '}')
+         {
+            depth--;
+            if(depth == 0)
+            {
+               out_block = StringSubstr(txt, brace_start, i - brace_start + 1);
+               return true;
+            }
+         }
+      }
+      return false;
+   }
+
+   static bool        ExtractJsonStringValue(const string &txt, const string key, string &out_val)
+   {
+      out_val = "";
+      const string needle = "\"" + key + "\"";
+      const int pos = StringFind(txt, needle);
+      if(pos < 0)
+         return false;
+      const int colon = StringFind(txt, ":", pos + StringLen(needle));
+      if(colon < 0)
+         return false;
+      const int q1 = StringFind(txt, "\"", colon + 1);
+      if(q1 < 0)
+         return false;
+      const int q2 = StringFind(txt, "\"", q1 + 1);
+      if(q2 < 0)
+         return false;
+      out_val = StringSubstr(txt, q1 + 1, q2 - q1 - 1);
+      return true;
+   }
+
+   // DEF-009: Resolve expected file, version, and SHA-256 from Models/manifest.json
+   static bool        ResolveManifestModelSpec(const string model_key,
+                                               const string symbol,
+                                               string &out_file,
+                                               string &out_version,
+                                               string &out_sha256)
+   {
+      out_file    = "";
+      out_version = "1.0.0";
+      out_sha256  = "";
+
+      const string manifest_path = "Models/manifest.json";
+      bool has_local  = FileIsExist(manifest_path, 0);
+      bool has_common = FileIsExist(manifest_path, FILE_COMMON);
+      if(!has_local && !has_common)
+         return false;
+
+      int common_flag = 0;
+      if(has_local && has_common)
+      {
+         long t_local  = (long)FileGetInteger(manifest_path, FILE_MODIFY_DATE, false);
+         long t_common = (long)FileGetInteger(manifest_path, FILE_MODIFY_DATE, true);
+         common_flag   = (t_common > t_local) ? FILE_COMMON : 0;
+      }
+      else if(has_common)
+         common_flag = FILE_COMMON;
+
+      int fh = FileOpen(manifest_path, FILE_READ | FILE_TXT | FILE_ANSI | common_flag);
+      if(fh == INVALID_HANDLE)
+         return false;
+
+      string txt = "";
+      while(!FileIsEnding(fh) && StringLen(txt) < 262144)
+         txt += FileReadString(fh) + "\n";
+      FileClose(fh);
+
+      string target_block = "";
+      const string sym_token = SanitizeSymbolToken(symbol);
+      string sym_models_block = "";
+      if(StringLen(sym_token) > 0 && sym_token != "UNKNOWN" &&
+         ExtractJsonObjectBlock(txt, "symbol_models", 0, sym_models_block))
+      {
+         string sym_block = "";
+         if(ExtractJsonObjectBlock(sym_models_block, sym_token, 0, sym_block))
+            ExtractJsonObjectBlock(sym_block, model_key, 0, target_block);
+      }
+
+      if(StringLen(target_block) == 0)
+      {
+         string models_block = "";
+         if(ExtractJsonObjectBlock(txt, "models", 0, models_block))
+            ExtractJsonObjectBlock(models_block, model_key, 0, target_block);
+      }
+
+      if(StringLen(target_block) == 0)
+         return false;
+
+      ExtractJsonStringValue(target_block, "file", out_file);
+      string ver = "";
+      if(ExtractJsonStringValue(target_block, "version", ver) && StringLen(ver) > 0)
+         out_version = ver;
+      ExtractJsonStringValue(target_block, "sha256", out_sha256);
+      return (StringLen(out_file) > 0);
+   }
+
    ENUM_SYSTEM_STATUS GetStatus() const          { return m_status; }
    string             GetModelVersion() const    { return m_spec.version; }
    string             GetFilePath() const        { return m_spec.file_path; }

@@ -509,6 +509,9 @@ struct OrderResultInfo
    double   filled_volume;
    double   requested_price;
    double   filled_price;
+   double   exec_ms;
+   double   slippage_points;
+   bool     is_partial;
    int      retries_used;
    datetime executed_at;
    string   action_label;
@@ -526,6 +529,9 @@ struct OrderResultInfo
       filled_volume    = 0.0;
       requested_price  = 0.0;
       filled_price     = 0.0;
+      exec_ms          = 0.0;
+      slippage_points  = 0.0;
+      is_partial       = false;
       retries_used     = 0;
       executed_at      = 0;
       action_label     = "NONE";
@@ -584,6 +590,7 @@ struct SystemInputConfig
    double            max_daily_dd_pct;
    double            max_total_dd_pct;
    double            max_basket_dd_pct;
+   ENUM_SPREAD_MODE  spread_mode;
    double            max_spread_points;
    int               max_grid_levels;
    double            max_hedge_ratio;
@@ -602,6 +609,7 @@ struct SystemInputConfig
       max_daily_dd_pct       = 3.00;
       max_total_dd_pct       = 8.00;
       max_basket_dd_pct      = 4.00;
+      spread_mode            = SPREAD_MODE_AUTO_HIST;
       max_spread_points      = 50.0;
       max_grid_levels        = 3;
       max_hedge_ratio        = 0.50;

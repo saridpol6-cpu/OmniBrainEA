@@ -61,6 +61,18 @@ private:
    }
 
 public:
+   //--- Resolve effective max spread without clamping AUTO_HIST by manual limit
+   static double ResolveEffectiveMaxSpread(const SystemInputConfig &cfg,
+                                           const AssetProfileConfig &profile)
+   {
+      if(cfg.spread_mode == SPREAD_MODE_AUTO_HIST &&
+         profile.validated &&
+         profile.max_spread_points > 0.0)
+         return profile.max_spread_points;
+
+      return cfg.max_spread_points;
+   }
+
    //--- Deterministic evaluation for any exposure-changing operation
    static bool Evaluate(const ENUM_EXPOSURE_OP op,
                         const ENUM_SIGNAL_DIRECTION direction,
@@ -153,9 +165,7 @@ public:
       if(regime == REGIME_ABNORMAL)
          return Reject(out, band, "ABNORMAL_REGIME", "Market regime is ABNORMAL");
 
-      const double eff_max_spread = (profile.validated && profile.max_spread_points > 0.0)
-                                    ? MathMin(cfg.max_spread_points, profile.max_spread_points)
-                                    : cfg.max_spread_points;
+      const double eff_max_spread = ResolveEffectiveMaxSpread(cfg, profile);
       if(spread_points > eff_max_spread)
          return Reject(out, band, "ABNORMAL_SPREAD",
                        StringFormat("Spread %.1f > max %.1f", spread_points, eff_max_spread));
@@ -224,8 +234,18 @@ public:
          if(final_vol <= 0.0)
             return Reject(out, band, "INVALID_VOLUME", "Requested volume invalid or below SYMBOL_VOLUME_MIN");
 
-         if(stop_loss > 0.0)
-            CExposureManager::CalcMonetaryRisk(direction, final_vol, entry_price, stop_loss, risk_money);
+         if(op == EXP_OP_HEDGE_ADD || op == EXP_OP_GRID_ADD || stop_loss > 0.0)
+         {
+            if(stop_loss <= 0.0 || !MathIsValidNumber(stop_loss))
+               return Reject(out, band, "MISSING_SL", "Hedge/Grid operation requires valid hard Stop Loss");
+
+            const double min_stop_dist = spec.stops_level * spec.point;
+            if(MathAbs(entry_price - stop_loss) <= min_stop_dist)
+               return Reject(out, band, "INVALID_SL_DIST", "Stop Loss within broker stops_level");
+
+            if(!CExposureManager::CalcMonetaryRisk(direction, final_vol, entry_price, stop_loss, risk_money))
+               return Reject(out, band, "RISK_CALC_FAIL", "OrderCalcProfit failed for Hedge/Grid SL distance");
+         }
       }
 
       // 12. Exposure caps check

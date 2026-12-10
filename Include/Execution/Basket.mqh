@@ -62,15 +62,39 @@ public:
       }
       out.opened_at = m_basket_opened_at;
 
-      // Primary direction & hedge detection
-      if(pos.buy_volume >= pos.sell_volume && pos.buy_count > 0)
+      // Primary direction & hedge detection (by oldest non-hedge position, fallback to volume)
+      ENUM_SIGNAL_DIRECTION primary_dir = DIR_NONE;
+      datetime oldest_primary_time = 0;
+      const int tcount = tracker.GetCount();
+      for(int i = 0; i < tcount; i++)
+      {
+         TrackedPosition tp;
+         if(!tracker.GetAt(i, tp))
+            continue;
+         if(StringFind(tp.comment, "OB_HEDGE") >= 0)
+            continue;
+         if(oldest_primary_time == 0 || tp.open_time < oldest_primary_time)
+         {
+            oldest_primary_time = tp.open_time;
+            primary_dir = (tp.type == POSITION_TYPE_BUY) ? DIR_BUY : DIR_SELL;
+         }
+      }
+      if(primary_dir == DIR_NONE)
+      {
+         if(pos.buy_volume >= pos.sell_volume && pos.buy_count > 0)
+            primary_dir = DIR_BUY;
+         else if(pos.sell_count > 0)
+            primary_dir = DIR_SELL;
+      }
+
+      if(primary_dir == DIR_BUY && pos.buy_count > 0)
       {
          out.primary_direction = DIR_BUY;
          out.grid_levels       = MathMax(0, pos.buy_count - 1);
          out.hedge_active      = (pos.sell_count > 0);
          out.hedge_volume      = pos.sell_volume;
       }
-      else if(pos.sell_count > 0)
+      else if(primary_dir == DIR_SELL && pos.sell_count > 0)
       {
          out.primary_direction = DIR_SELL;
          out.grid_levels       = MathMax(0, pos.sell_count - 1);

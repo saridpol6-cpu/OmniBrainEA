@@ -107,9 +107,9 @@ private:
    {
       for(int i = 0; i < 5; i++)
       {
-         if(m_tf[i].ema_fast != INVALID_HANDLE) { IndicatorRelease(m_tf[i].ema_fast); m_tf[i].ema_fast = INVALID_HANDLE; }
-         if(m_tf[i].ema_slow != INVALID_HANDLE) { IndicatorRelease(m_tf[i].ema_slow); m_tf[i].ema_slow = INVALID_HANDLE; }
-         if(m_tf[i].atr      != INVALID_HANDLE) { IndicatorRelease(m_tf[i].atr);      m_tf[i].atr      = INVALID_HANDLE; }
+         m_tf[i].ema_fast = INVALID_HANDLE;
+         m_tf[i].ema_slow = INVALID_HANDLE;
+         m_tf[i].atr      = INVALID_HANDLE;
          m_cached_bar_time[i] = 0;
          m_cached_ctx[i].Reset(m_tf[i].tf);
       }
@@ -119,13 +119,6 @@ private:
    {
       out.Reset(m_tf[idx].tf);
 
-      if(m_tf[idx].ema_fast == INVALID_HANDLE ||
-         m_tf[idx].ema_slow == INVALID_HANDLE ||
-         m_tf[idx].atr      == INVALID_HANDLE)
-      {
-         return false;
-      }
-
       const datetime cur_bar = iTime(_Symbol, m_tf[idx].tf, 0);
       if(cur_bar > 0 && cur_bar == m_cached_bar_time[idx] && m_cached_ctx[idx].has_history)
       {
@@ -133,48 +126,41 @@ private:
          return true;
       }
 
-      const int min_bars = 55;
-      if(min_bars > OB_MAX_INDICATOR_BARS)
+      const int bars_needed = 120;
+      if(bars_needed > OB_MAX_INDICATOR_BARS)
          return false;
 
-      if(Bars(_Symbol, m_tf[idx].tf) < min_bars ||
-         BarsCalculated(m_tf[idx].ema_fast) < min_bars ||
-         BarsCalculated(m_tf[idx].ema_slow) < min_bars ||
-         BarsCalculated(m_tf[idx].atr) < min_bars)
+      if(Bars(_Symbol, m_tf[idx].tf) < 60)
+         return false;
+
+      MqlRates rates[];
+      ArraySetAsSeries(rates, true);
+      const int copied = CopyRates(_Symbol, m_tf[idx].tf, 0, bars_needed, rates);
+      if(copied < 60)
+         return false;
+
+      double ema_f1 = 0.0, ema_f3 = 0.0, ema_s1 = 0.0, ema_s3 = 0.0;
+      if(!CRegimeEngine::ComputeEMA(rates, copied, 20, ema_f1, ema_f3, 3) ||
+         !CRegimeEngine::ComputeEMA(rates, copied, 50, ema_s1, ema_s3, 3))
       {
          return false;
       }
 
-      MqlRates rates[];
-      double ema_f[], ema_s[], atr_b[];
-      ArraySetAsSeries(rates, true);
-      ArraySetAsSeries(ema_f, true);
-      ArraySetAsSeries(ema_s, true);
-      ArraySetAsSeries(atr_b, true);
-
-      if(CopyRates(_Symbol, m_tf[idx].tf, 0, 5, rates) < 5)
-         return false;
-      if(CopyBuffer(m_tf[idx].ema_fast, 0, 0, 5, ema_f) < 5)
-         return false;
-      if(CopyBuffer(m_tf[idx].ema_slow, 0, 0, 5, ema_s) < 5)
-         return false;
-      if(CopyBuffer(m_tf[idx].atr, 0, 0, 5, atr_b) < 5)
-         return false;
-
-      if(atr_b[1] <= 0.0)
+      const double atr_val = CRegimeEngine::ComputeWilderATR(rates, copied, 14);
+      if(atr_val <= 0.0)
          return false;
 
       out.has_history = true;
       out.close_price = rates[1].close;
-      out.ema_fast    = ema_f[1];
-      out.ema_slow    = ema_s[1];
-      out.atr_price   = atr_b[1];
-      out.slope_atr   = (ema_f[1] - ema_f[3]) / (2.0 * atr_b[1]);
+      out.ema_fast    = ema_f1;
+      out.ema_slow    = ema_s1;
+      out.atr_price   = atr_val;
+      out.slope_atr   = (ema_f1 - ema_f3) / (2.0 * atr_val);
       out.bar_time    = rates[1].time;
 
-      if(out.close_price > out.ema_fast && out.ema_fast > out.ema_slow && out.slope_atr > 0.02)
+      if(out.close_price > out.ema_fast && out.ema_fast > out.ema_slow && out.slope_atr > 0.01)
          out.bias = DIR_BUY;
-      else if(out.close_price < out.ema_fast && out.ema_fast < out.ema_slow && out.slope_atr < -0.02)
+      else if(out.close_price < out.ema_fast && out.ema_fast < out.ema_slow && out.slope_atr < -0.01)
          out.bias = DIR_SELL;
       else
          out.bias = DIR_NONE;
@@ -210,23 +196,10 @@ public:
    bool Init()
    {
       Deinit();
-      for(int i = 0; i < 5; i++)
-      {
-         // Strictly _Symbol only
-         m_tf[i].ema_fast = iMA(_Symbol, m_tf[i].tf, 20, 0, MODE_EMA, PRICE_CLOSE);
-         m_tf[i].ema_slow = iMA(_Symbol, m_tf[i].tf, 50, 0, MODE_EMA, PRICE_CLOSE);
-         m_tf[i].atr      = iATR(_Symbol, m_tf[i].tf, 14);
-
-         if(m_tf[i].ema_fast == INVALID_HANDLE ||
-            m_tf[i].ema_slow == INVALID_HANDLE ||
-            m_tf[i].atr      == INVALID_HANDLE)
-         {
-            ReleaseAll();
-            return false;
-         }
-      }
       return true;
    }
+
+   int GetHandleCount() const { return 0; }
 
    void Deinit()
    {
@@ -253,35 +226,41 @@ public:
 
       out.missing_tfs    = (missing == "") ? "NONE" : missing;
       out.all_ready      = (ok_d1 && ok_h4 && ok_h1 && ok_m15 && ok_m5);
-      out.blocks_signals = !out.all_ready;
 
-      if(!out.all_ready)
+      // Core requirement: H1 + at least one entry TF (M15 or M5). Missing D1/H4 degrades gracefully.
+      const bool core_ready = (ok_h1 && (ok_m15 || ok_m5));
+      out.blocks_signals = !core_ready;
+
+      if(!core_ready)
       {
          out.bias_label = "NO_DATA";
          return false;
       }
 
       // Weighted bias: D1(3), H4(3), H1(2), M15(1), M5(1)
-      int bull = 0, bear = 0;
-      if(out.d1.bias  == DIR_BUY)  bull += 3; else if(out.d1.bias  == DIR_SELL) bear += 3;
-      if(out.h4.bias  == DIR_BUY)  bull += 3; else if(out.h4.bias  == DIR_SELL) bear += 3;
-      if(out.h1.bias  == DIR_BUY)  bull += 2; else if(out.h1.bias  == DIR_SELL) bear += 2;
-      if(out.m15.bias == DIR_BUY)  bull += 1; else if(out.m15.bias == DIR_SELL) bear += 1;
-      if(out.m5.bias  == DIR_BUY)  bull += 1; else if(out.m5.bias  == DIR_SELL) bear += 1;
+      int bull = 0, bear = 0, max_w = 0;
+      if(ok_d1)  { max_w += 3; if(out.d1.bias  == DIR_BUY) bull += 3; else if(out.d1.bias  == DIR_SELL) bear += 3; }
+      if(ok_h4)  { max_w += 3; if(out.h4.bias  == DIR_BUY) bull += 3; else if(out.h4.bias  == DIR_SELL) bear += 3; }
+      if(ok_h1)  { max_w += 2; if(out.h1.bias  == DIR_BUY) bull += 2; else if(out.h1.bias  == DIR_SELL) bear += 2; }
+      if(ok_m15) { max_w += 1; if(out.m15.bias == DIR_BUY) bull += 1; else if(out.m15.bias == DIR_SELL) bear += 1; }
+      if(ok_m5)  { max_w += 1; if(out.m5.bias  == DIR_BUY) bull += 1; else if(out.m5.bias  == DIR_SELL) bear += 1; }
 
       out.bull_score = bull;
       out.bear_score = bear;
 
-      // Alignment: HTF (D1/H4) must not oppose, and H1+M15/M5 confirm
-      const bool htf_no_sell = (out.d1.bias != DIR_SELL && out.h4.bias != DIR_SELL);
-      const bool htf_no_buy  = (out.d1.bias != DIR_BUY  && out.h4.bias != DIR_BUY);
+      // Alignment: available HTF (D1/H4) must not oppose, and H1/M15/M5 confirm
+      const bool htf_no_sell = ((!ok_d1 || out.d1.bias != DIR_SELL) && (!ok_h4 || out.h4.bias != DIR_SELL));
+      const bool htf_no_buy  = ((!ok_d1 || out.d1.bias != DIR_BUY)  && (!ok_h4 || out.h4.bias != DIR_BUY));
+      const int  req_score   = (max_w >= 8) ? 5 : MathMax(2, (int)MathCeil((double)max_w * 0.5));
 
-      out.buy_aligned  = (htf_no_sell && bull >= 5 && (out.h1.bias == DIR_BUY  || out.m15.bias == DIR_BUY));
-      out.sell_aligned = (htf_no_buy  && bear >= 5 && (out.h1.bias == DIR_SELL || out.m15.bias == DIR_SELL));
+      out.buy_aligned  = (htf_no_sell && bull >= req_score &&
+                          (out.h1.bias == DIR_BUY  || out.m15.bias == DIR_BUY  || out.m5.bias == DIR_BUY));
+      out.sell_aligned = (htf_no_buy  && bear >= req_score &&
+                          (out.h1.bias == DIR_SELL || out.m15.bias == DIR_SELL || out.m5.bias == DIR_SELL));
 
-      if(bull >= 6 && bear <= 2)
+      if(bull >= req_score + 1 && bear <= 2)
          out.bias_label = "BULLISH";
-      else if(bear >= 6 && bull <= 2)
+      else if(bear >= req_score + 1 && bull <= 2)
          out.bias_label = "BEARISH";
       else if(bull > 0 && bear > 0)
          out.bias_label = "MIXED";

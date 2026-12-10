@@ -1,6 +1,15 @@
 """
-OB-MAAT Real ONNX Training Pipeline (Chronological, Leakage-Free)
+OB-MAAT Real ONNX Training Pipeline (Chronological, Leakage-Free, Triple-Barrier)
 Matches Models/manifest.json schema v1.0.0 & Include/AI/Features.mqh exactly.
+
+Fixes:
+- DEF-006: Purged & embargoed splits (no horizon label overlap), sorted/deduped bars,
+           forward-looking regime labels (no contemporaneous target circularity).
+- DEF-007: Triple-Barrier labeling (TP/SL/horizon) using intrabar high/low with
+           spread + slippage + commission cost deduction.
+- DEF-009: Bollinger Band std ddof=0 to match MQL5 iBands.
+- DEF-010: Purged Walk-Forward Validation, multi-model benchmark (MLP / HGB / RF),
+           and hard OOS quality gate before exporting ONNX / updating manifest.json.
 """
 import argparse
 import hashlib
@@ -10,13 +19,23 @@ import shutil
 from pathlib import Path
 import numpy as np
 import pandas as pd
+from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
+from sklearn.metrics import (
+    accuracy_score,
+    classification_report,
+    log_loss,
+    precision_recall_fscore_support,
+)
 from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
-from sklearn.metrics import accuracy_score, classification_report, log_loss
 from skl2onnx import convert_sklearn
 from skl2onnx.common.data_types import FloatTensorType
 import onnxruntime as ort
+
+
+class QualityGateError(RuntimeError):
+    """Raised when OOS validation fails the minimum deployment quality gate."""
 
 
 def sanitize_symbol_token(symbol: str) -> str:
@@ -45,11 +64,7 @@ def apply_temperature(probs: np.ndarray, temperature: float) -> np.ndarray:
 
 
 def fit_temperature(probs: np.ndarray, y: np.ndarray, n_classes: int) -> tuple[float, float]:
-    """Fit one temperature on the validation split by minimizing log-loss.
-
-    Returns (temperature, validation_log_loss). The EA applies the same power
-    scaling locally (Include/AI/Direction.mqh -> Calibrate()).
-    """
+    """Fit one temperature on the validation split by minimizing log-loss."""
     labels = list(range(n_classes))
     grid = np.linspace(0.20, 4.00, 191)
     best_t, best_loss = 1.0, float("inf")
@@ -73,6 +88,8 @@ def expected_calibration_error(probs: np.ndarray, y: np.ndarray, bins: int = 10)
     hit = (pred == y).astype(np.float64)
     edges = np.linspace(0.0, 1.0, bins + 1)
     total = float(len(y))
+    if total <= 0.0:
+        return 0.0
     ece = 0.0
     for i in range(bins):
         if i == 0:
@@ -117,11 +134,7 @@ def copy_models_to_dir(src_dir: Path, dst_dir: Path, filenames: list[str]) -> li
 
 
 def write_calibration_file(out_dir: Path, symbol: str, direction_temperature: float) -> Path:
-    """Write Models/calibration_<SYMBOL>.json read by the EA at init/hot-reload.
-
-    Only the direction temperature is shipped: the EA calibrates the direction
-    head. Regime/Brier/ECE numbers stay in manifest.json instead.
-    """
+    """Write Models/calibration_<SYMBOL>.json read by the EA at init/hot-reload."""
     sym_token = sanitize_symbol_token(symbol)
     payload = {
         "schema": "1.0.0",
@@ -158,14 +171,23 @@ def sync_model_artifacts(
     return copied_paths
 
 
+def _normalize_bars_df(df: pd.DataFrame) -> pd.DataFrame:
+    out = df.copy()
+    out["time"] = (
+        pd.to_datetime(out["time"], unit="s")
+        if pd.api.types.is_numeric_dtype(out["time"])
+        else pd.to_datetime(out["time"])
+    )
+    out = out.sort_values("time").drop_duplicates(subset=["time"], keep="last").reset_index(drop=True)
+    return out
+
+
 def load_csv_bars(m5_csv: Path, h1_csv: Path):
     df_m5 = pd.read_csv(m5_csv)
     df_h1 = pd.read_csv(h1_csv)
     if len(df_m5) < 500 or len(df_h1) < 100:
         raise RuntimeError(f"Insufficient CSV history (M5={len(df_m5)}, H1={len(df_h1)})")
-    df_m5["time"] = pd.to_datetime(df_m5["time"], unit="s") if pd.api.types.is_numeric_dtype(df_m5["time"]) else pd.to_datetime(df_m5["time"])
-    df_h1["time"] = pd.to_datetime(df_h1["time"], unit="s") if pd.api.types.is_numeric_dtype(df_h1["time"]) else pd.to_datetime(df_h1["time"])
-    return df_m5, df_h1
+    return _normalize_bars_df(df_m5), _normalize_bars_df(df_h1)
 
 
 def load_mt5_bars(symbol: str, bars_m5: int = 20000):
@@ -177,11 +199,7 @@ def load_mt5_bars(symbol: str, bars_m5: int = 20000):
         r_h1 = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_H1, 1, max(2000, bars_m5 // 10))
         if r_m5 is None or r_h1 is None or len(r_m5) < 500:
             raise RuntimeError(f"Insufficient MT5 history for {symbol}")
-        df_m5 = pd.DataFrame(r_m5)
-        df_h1 = pd.DataFrame(r_h1)
-        df_m5["time"] = pd.to_datetime(df_m5["time"], unit="s")
-        df_h1["time"] = pd.to_datetime(df_h1["time"], unit="s")
-        return df_m5, df_h1
+        return _normalize_bars_df(pd.DataFrame(r_m5)), _normalize_bars_df(pd.DataFrame(r_h1))
     finally:
         mt5.shutdown()
 
@@ -215,8 +233,9 @@ def compute_adx(df: pd.DataFrame, period: int = 14):
     return adx, plus_di, minus_di
 
 
-def build_market_24_features(df_m5: pd.DataFrame, df_h1: pd.DataFrame, point: float) -> pd.DataFrame:
-    df = df_m5.copy()
+def build_market_24_features(df_m5: pd.DataFrame, df_h1: pd.DataFrame, point: float) -> tuple[pd.DataFrame, pd.Series]:
+    df = _normalize_bars_df(df_m5)
+    h1_src = _normalize_bars_df(df_h1)
     c = df["close"]
     atr = compute_atr(df, 14).replace(0.0, np.nan)
     ema20 = c.ewm(span=20, adjust=False).mean()
@@ -225,20 +244,26 @@ def build_market_24_features(df_m5: pd.DataFrame, df_h1: pd.DataFrame, point: fl
     rsi14 = compute_rsi(c, 14)
     adx14, pdi, mdi = compute_adx(df, 14)
     bb_mid = c.rolling(20).mean()
-    bb_std = c.rolling(20).std()
+    # DEF-009: ddof=0 (population std) matches MQL5 iBands()
+    bb_std = c.rolling(20).std(ddof=0)
     bb_up = bb_mid + 2.0 * bb_std
     bb_lo = bb_mid - 2.0 * bb_std
     bar_range = (df["high"] - df["low"]).clip(lower=point)
 
     # H1 trend bias merged backward (strictly closed H1 bars -> no look-ahead)
-    h1 = df_h1[["time", "close"]].copy()
-    h1["h1_atr"] = compute_atr(df_h1, 14).replace(0.0, np.nan)
+    h1 = h1_src[["time", "close"]].copy()
+    h1["h1_atr"] = compute_atr(h1_src, 14).replace(0.0, np.nan)
     h1["h1_ema20"] = h1["close"].ewm(span=20, adjust=False).mean()
     h1["h1_ema50"] = h1["close"].ewm(span=50, adjust=False).mean()
     h1["h1_bias"] = ((h1["h1_ema20"] - h1["h1_ema50"]) / h1["h1_atr"]).shift(1)
     h1["h1_time"] = h1["time"]
-    merged = pd.merge_asof(df.sort_values("time"), h1[["h1_time", "h1_bias"]].sort_values("h1_time"),
-                           left_on="time", right_on="h1_time", direction="backward")
+    merged = pd.merge_asof(
+        df[["time"]],
+        h1[["h1_time", "h1_bias"]],
+        left_on="time",
+        right_on="h1_time",
+        direction="backward",
+    )
 
     feat = pd.DataFrame(index=df.index)
     feat["ret_1"] = (c - c.shift(1)) / atr
@@ -270,6 +295,321 @@ def build_market_24_features(df_m5: pd.DataFrame, df_h1: pd.DataFrame, point: fl
     return feat.clip(-5.0, 5.0), atr
 
 
+def compute_triple_barrier_labels(
+    df_m5: pd.DataFrame,
+    atr: pd.Series,
+    point: float,
+    horizon: int = 6,
+    tp_atr: float = 1.5,
+    sl_atr: float = 1.0,
+    slippage_points: float = 20.0,
+    commission_atr: float = 0.05,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """DEF-007: Triple-Barrier labeling with intrabar High/Low and execution costs.
+
+    Returns:
+      y_dir: 0=BUY, 1=SELL, 2=HOLD
+      buy_r: realized R-multiple if a BUY trade were opened at bar t close
+      sell_r: realized R-multiple if a SELL trade were opened at bar t close
+    """
+    n = len(df_m5)
+    closes = df_m5["close"].to_numpy(dtype=np.float64)
+    highs = df_m5["high"].to_numpy(dtype=np.float64)
+    lows = df_m5["low"].to_numpy(dtype=np.float64)
+    spreads = df_m5["spread"].to_numpy(dtype=np.float64) if "spread" in df_m5.columns else np.zeros(n, dtype=np.float64)
+    atr_arr = atr.to_numpy(dtype=np.float64)
+
+    y_dir = np.full(n, 2, dtype=np.int64)
+    buy_r = np.zeros(n, dtype=np.float64)
+    sell_r = np.zeros(n, dtype=np.float64)
+
+    for i in range(n - horizon):
+        a = atr_arr[i]
+        c0 = closes[i]
+        if not np.isfinite(a) or a <= 0.0 or not np.isfinite(c0):
+            continue
+
+        cost_px = (spreads[i] + slippage_points) * point + commission_atr * a
+        tp_dist = tp_atr * a
+        sl_dist = sl_atr * a
+        rr_win = tp_atr / sl_atr
+        cost_r = cost_px / sl_dist
+
+        # Long simulation (entry at ask ~= c0 + cost_px, conservative SL-first check)
+        long_tp = c0 + tp_dist + cost_px
+        long_sl = c0 - sl_dist + cost_px
+        long_hit = 0  # +1 TP, -1 SL, 0 time-exit
+        long_t = horizon + 1
+        for k in range(1, horizon + 1):
+            hi = highs[i + k]
+            lo = lows[i + k]
+            if lo <= long_sl:
+                long_hit = -1
+                long_t = k
+                break
+            if hi >= long_tp:
+                long_hit = 1
+                long_t = k
+                break
+        if long_hit == 1:
+            buy_r[i] = rr_win
+        elif long_hit == -1:
+            buy_r[i] = -1.0
+        else:
+            buy_r[i] = ((closes[i + horizon] - c0 - cost_px) / sl_dist)
+
+        # Short simulation (entry at bid ~= c0, exit at ask -> effective cost_px)
+        short_tp = c0 - tp_dist - cost_px
+        short_sl = c0 + sl_dist - cost_px
+        short_hit = 0
+        short_t = horizon + 1
+        for k in range(1, horizon + 1):
+            hi = highs[i + k]
+            lo = lows[i + k]
+            if hi >= short_sl:
+                short_hit = -1
+                short_t = k
+                break
+            if lo <= short_tp:
+                short_hit = 1
+                short_t = k
+                break
+        if short_hit == 1:
+            sell_r[i] = rr_win
+        elif short_hit == -1:
+            sell_r[i] = -1.0
+        else:
+            sell_r[i] = ((c0 - closes[i + horizon] - cost_px) / sl_dist)
+
+        # Assign BUY/SELL only when barrier TP is cleanly reached without simultaneous opposite TP
+        if long_hit == 1 and short_hit != 1:
+            y_dir[i] = 0
+        elif short_hit == 1 and long_hit != 1:
+            y_dir[i] = 1
+        elif long_hit == 1 and short_hit == 1:
+            y_dir[i] = 0 if long_t < short_t else (1 if short_t < long_t else 2)
+        elif long_hit == 0 and short_hit != 0 and buy_r[i] > 0.5:
+            y_dir[i] = 0
+        elif short_hit == 0 and long_hit != 0 and sell_r[i] > 0.5:
+            y_dir[i] = 1
+        else:
+            y_dir[i] = 2
+
+        # Keep cost_r referenced for clarity
+        _ = cost_r
+
+    return y_dir, buy_r, sell_r
+
+
+def compute_forward_regime_labels(df_m5: pd.DataFrame, atr: pd.Series, point: float, horizon: int = 6) -> np.ndarray:
+    """DEF-006: Forward-looking regime labels (no contemporaneous feature circularity).
+
+    0=SIDEWAY, 1=BULL_TREND, 2=BEAR_TREND, 3=HIGH_VOLATILITY, 4=ABNORMAL
+    """
+    n = len(df_m5)
+    closes = df_m5["close"].to_numpy(dtype=np.float64)
+    highs = df_m5["high"].to_numpy(dtype=np.float64)
+    lows = df_m5["low"].to_numpy(dtype=np.float64)
+    spreads = df_m5["spread"].to_numpy(dtype=np.float64) if "spread" in df_m5.columns else np.zeros(n, dtype=np.float64)
+    atr_arr = atr.to_numpy(dtype=np.float64)
+
+    y_reg = np.zeros(n, dtype=np.int64)
+    sqrt_h = np.sqrt(max(horizon, 1))
+
+    for i in range(n - horizon):
+        a = atr_arr[i]
+        if not np.isfinite(a) or a <= 0.0:
+            continue
+
+        # Forward realized range & path efficiency over [i+1 .. i+horizon]
+        fwd_ranges = highs[i + 1 : i + horizon + 1] - lows[i + 1 : i + horizon + 1]
+        fwd_vol_ratio = float(np.mean(fwd_ranges)) / a
+        net_move = (closes[i + horizon] - closes[i]) / (a * sqrt_h)
+        path_len = float(np.sum(np.abs(np.diff(closes[i : i + horizon + 1]))))
+        efficiency = abs(closes[i + horizon] - closes[i]) / max(path_len, point)
+        spread_ratio = (spreads[i] * point) / a
+
+        if fwd_vol_ratio > 2.2 or spread_ratio > 0.25:
+            y_reg[i] = 4  # ABNORMAL
+        elif fwd_vol_ratio > 1.4:
+            y_reg[i] = 3  # HIGH_VOLATILITY
+        elif net_move > 0.55 and efficiency > 0.35:
+            y_reg[i] = 1  # BULL_TREND
+        elif net_move < -0.55 and efficiency > 0.35:
+            y_reg[i] = 2  # BEAR_TREND
+        else:
+            y_reg[i] = 0  # SIDEWAY
+
+    return y_reg
+
+
+def build_estimator(model_type: str = "mlp"):
+    if model_type == "hgb":
+        return Pipeline([
+            ("scaler", StandardScaler()),
+            ("clf", HistGradientBoostingClassifier(
+                max_iter=150,
+                max_depth=5,
+                learning_rate=0.05,
+                min_samples_leaf=40,
+                l2_regularization=1.0,
+                random_state=42,
+            )),
+        ])
+    if model_type == "rf":
+        return Pipeline([
+            ("scaler", StandardScaler()),
+            ("clf", RandomForestClassifier(
+                n_estimators=120,
+                max_depth=8,
+                min_samples_leaf=25,
+                random_state=42,
+                n_jobs=1,
+            )),
+        ])
+    return Pipeline([
+        ("scaler", StandardScaler()),
+        ("clf", MLPClassifier(
+            hidden_layer_sizes=(64, 32),
+            activation="relu",
+            alpha=1e-3,
+            max_iter=300,
+            early_stopping=False,
+            n_iter_no_change=15,
+            random_state=42,
+        )),
+    ])
+
+
+def simulate_trading_metrics(
+    probs: np.ndarray,
+    buy_r: np.ndarray,
+    sell_r: np.ndarray,
+    min_edge_margin: float = 0.10,
+    min_prob: float = 0.40,
+) -> dict:
+    """Evaluate realized R-multiple trading metrics for decisive BUY/SELL predictions."""
+    trades_r = []
+    for i in range(len(probs)):
+        p_b, p_s, p_h = float(probs[i, 0]), float(probs[i, 1]), float(probs[i, 2])
+        sorted_p = sorted([p_b, p_s, p_h], reverse=True)
+        margin = sorted_p[0] - sorted_p[1]
+        if margin < min_edge_margin:
+            continue
+        if p_b > p_s and p_b > p_h and p_b >= min_prob:
+            trades_r.append(float(buy_r[i]))
+        elif p_s > p_b and p_s > p_h and p_s >= min_prob:
+            trades_r.append(float(sell_r[i]))
+
+    if not trades_r:
+        return {
+            "trades": 0,
+            "win_rate": 0.0,
+            "expectancy_r": 0.0,
+            "net_profit_r": 0.0,
+            "max_dd_r": 0.0,
+            "profit_factor": 0.0,
+        }
+
+    arr = np.asarray(trades_r, dtype=np.float64)
+    eq = np.cumsum(arr)
+    peak = np.maximum.accumulate(np.insert(eq, 0, 0.0))[1:]
+    dd = peak - eq
+    gross_win = float(arr[arr > 0].sum())
+    gross_loss = float(-arr[arr < 0].sum())
+    pf = gross_win / gross_loss if gross_loss > 1e-9 else (99.0 if gross_win > 0 else 0.0)
+    return {
+        "trades": int(len(arr)),
+        "win_rate": float((arr > 0).mean()),
+        "expectancy_r": float(arr.mean()),
+        "net_profit_r": float(arr.sum()),
+        "max_dd_r": float(dd.max()) if len(dd) > 0 else 0.0,
+        "profit_factor": float(pf),
+    }
+
+
+def purged_split_indices(n: int, purge: int, embargo: int) -> tuple[slice, slice, slice]:
+    """Chronological 60/20/20 split with explicit purge + embargo gaps (DEF-006)."""
+    i_tr = int(n * 0.60)
+    i_val = int(n * 0.80)
+    tr_end = max(1, i_tr - purge)
+    val_start = min(i_val, i_tr + embargo)
+    val_end = max(val_start + 1, i_val - purge)
+    te_start = min(n - 1, i_val + embargo)
+    if tr_end < 50 or (val_end - val_start) < 20 or (n - te_start) < 20:
+        raise RuntimeError(f"Insufficient samples ({n}) for purged/embargoed split (purge={purge}, embargo={embargo})")
+    return slice(0, tr_end), slice(val_start, val_end), slice(te_start, n)
+
+
+def purged_walk_forward_cv(
+    X: np.ndarray,
+    y: np.ndarray,
+    expected_classes: int,
+    purge: int,
+    embargo: int,
+    model_type: str = "mlp",
+    n_splits: int = 3,
+    buy_r: np.ndarray | None = None,
+    sell_r: np.ndarray | None = None,
+) -> list[dict]:
+    """Expanding-window purged walk-forward validation (DEF-010)."""
+    n = len(X)
+    min_train = max(int(n * 0.40), 200)
+    rem = n - min_train
+    fold_span = rem // (n_splits + 1)
+    if fold_span < 40:
+        return []
+
+    labels = list(range(expected_classes))
+    folds = []
+    for k in range(n_splits):
+        tr_raw_end = min_train + k * fold_span
+        val_raw_end = tr_raw_end + fold_span // 2
+        te_raw_end = min(n, tr_raw_end + fold_span)
+
+        tr_end = max(1, tr_raw_end - purge)
+        val_start = tr_raw_end + embargo
+        val_end = max(val_start + 1, val_raw_end - purge)
+        te_start = val_raw_end + embargo
+        if val_end <= val_start or te_raw_end <= te_start:
+            continue
+
+        X_tr, y_tr = X[:tr_end], y[:tr_end]
+        X_val, y_val = X[val_start:val_end], y[val_start:val_end]
+        X_te, y_te = X[te_start:te_raw_end], y[te_start:te_raw_end]
+        if len(np.unique(y_tr)) < expected_classes:
+            continue
+
+        clf = build_estimator(model_type)
+        clf.fit(X_tr, y_tr, clf__sample_weight=balanced_sample_weight(y_tr, expected_classes))
+        val_prob = clf.predict_proba(X_val)
+        temp, _ = fit_temperature(val_prob, y_val, expected_classes)
+        te_prob = apply_temperature(clf.predict_proba(X_te), temp)
+        te_pred = te_prob.argmax(axis=1)
+
+        prec, rec, f1, _ = precision_recall_fscore_support(y_te, te_pred, average="macro", zero_division=0)
+        fold_res = {
+            "fold": k + 1,
+            "n_train": int(len(X_tr)),
+            "n_val": int(len(X_val)),
+            "n_test": int(len(X_te)),
+            "acc": float(accuracy_score(y_te, te_pred)),
+            "precision_macro": float(prec),
+            "recall_macro": float(rec),
+            "f1_macro": float(f1),
+            "log_loss": float(log_loss(y_te, te_prob, labels=labels)),
+            "brier": brier_score_multiclass(te_prob, y_te, expected_classes),
+            "ece": expected_calibration_error(te_prob, y_te),
+            "temperature": float(temp),
+        }
+        if buy_r is not None and sell_r is not None and expected_classes == 3:
+            fold_res["trading"] = simulate_trading_metrics(
+                te_prob, buy_r[te_start:te_raw_end], sell_r[te_start:te_raw_end]
+            )
+        folds.append(fold_res)
+    return folds
+
+
 def export_onnx(model, n_features: int, output_name: str, out_path: Path):
     initial_type = [("features", FloatTensorType([1, n_features]))]
     onx = convert_sklearn(
@@ -278,7 +618,6 @@ def export_onnx(model, n_features: int, output_name: str, out_path: Path):
         options={id(model): {"zipmap": False}},
         target_opset=15,
     )
-    # Remove label output (output[0]) and rename probability tensor everywhere
     prob_out = onx.graph.output[1]
     old_name = prob_out.name
     prob_out.name = output_name
@@ -303,36 +642,38 @@ def export_onnx(model, n_features: int, output_name: str, out_path: Path):
     print(f"Verified ONNX export: {out_path.name} -> input (1,{n_features}), output {res.shape}")
 
 
-def train_and_evaluate(X: np.ndarray, y: np.ndarray, expected_classes: int, name: str, out_name: str, out_path: Path) -> dict:
-    n = len(X)
-    i_tr = int(n * 0.60)
-    i_val = int(n * 0.80)
-    X_tr, y_tr = X[:i_tr], y[:i_tr]
-    X_val, y_val = X[i_tr:i_val], y[i_tr:i_val]
-    X_te, y_te = X[i_val:], y[i_val:]
+def train_and_evaluate(
+    X: np.ndarray,
+    y: np.ndarray,
+    expected_classes: int,
+    name: str,
+    out_name: str,
+    out_path: Path,
+    purge: int = 6,
+    embargo: int = 12,
+    model_type: str = "mlp",
+    enforce_gate: bool = True,
+    buy_r: np.ndarray | None = None,
+    sell_r: np.ndarray | None = None,
+) -> dict:
+    sl_tr, sl_val, sl_te = purged_split_indices(len(X), purge=purge, embargo=embargo)
+    X_tr, y_tr = X[sl_tr], y[sl_tr]
+    X_val, y_val = X[sl_val], y[sl_val]
+    X_te, y_te = X[sl_te], y[sl_te]
 
     labels = list(range(expected_classes))
+    wfv_folds = purged_walk_forward_cv(
+        X, y, expected_classes, purge=purge, embargo=embargo,
+        model_type=model_type, n_splits=3, buy_r=buy_r, sell_r=sell_r,
+    )
 
-    clf = Pipeline([
-        ("scaler", StandardScaler()),
-        ("mlp", MLPClassifier(
-            hidden_layer_sizes=(64, 32),
-            activation="relu",
-            alpha=1e-3,
-            max_iter=300,
-            early_stopping=False,
-            n_iter_no_change=15,
-            random_state=42,
-        )),
-    ])
-    # Balanced class weights: HOLD usually dominates, which biases the direction head
-    clf.fit(X_tr, y_tr, mlp__sample_weight=balanced_sample_weight(y_tr, expected_classes))
+    clf = build_estimator(model_type)
+    clf.fit(X_tr, y_tr, clf__sample_weight=balanced_sample_weight(y_tr, expected_classes))
     if len(clf.classes_) != expected_classes:
         found = [int(c) for c in clf.classes_]
         missing = [c for c in range(expected_classes) if c not in found]
         raise RuntimeError(
-            f"{name}: expected {expected_classes} classes, got {found} (missing {missing}). "
-            "Use more history or fewer label thresholds so every class appears in the training split."
+            f"{name}: expected {expected_classes} classes, got {found} (missing {missing})."
         )
 
     val_prob = clf.predict_proba(X_val)
@@ -348,31 +689,57 @@ def train_and_evaluate(X: np.ndarray, y: np.ndarray, expected_classes: int, name
     cal_loss = float(log_loss(y_te, te_prob, labels=labels))
     brier = brier_score_multiclass(te_prob, y_te, expected_classes)
     ece = expected_calibration_error(te_prob, y_te)
+    prec, rec, f1, _ = precision_recall_fscore_support(y_te, cal_te_pred, average="macro", zero_division=0)
 
     counts = np.bincount(y_te, minlength=expected_classes)
     baseline_acc = float(counts.max() / max(len(y_te), 1))
+    tr_counts = np.bincount(y_tr, minlength=expected_classes)
+    prior_probs = np.tile((tr_counts / max(len(y_tr), 1)).clip(1e-6, 1.0), (len(y_te), 1))
+    prior_loss = float(log_loss(y_te, prior_probs, labels=labels))
 
-    print(f"\n=== {name} OOS Test Metrics (n={len(X_te)}) ===")
+    trading = {}
+    if buy_r is not None and sell_r is not None and expected_classes == 3:
+        trading = simulate_trading_metrics(te_prob, buy_r[sl_te], sell_r[sl_te])
+
+    print(f"\n=== {name} [{model_type}] Purged OOS Test Metrics (n={len(X_te)}, purge={purge}, embargo={embargo}) ===")
     print(f"Class balance (test): {counts.tolist()}")
-    print(f"Temperature: {temperature:.3f} | Val LogLoss (calibrated): {val_loss_cal:.4f}")
-    print(f"Test Acc: {cal_acc:.4f} (raw {raw_acc:.4f}) | Test LogLoss: {cal_loss:.4f}")
-    print(f"Test Brier: {brier:.4f} | Top-label ECE: {ece:.4f} | Majority baseline acc: {baseline_acc:.4f}")
-    if cal_acc < baseline_acc:
-        print(f"WARNING: {name} test accuracy is below the majority-class baseline; treat this model as low quality.")
+    print(f"Temperature: {temperature:.3f} | Val LogLoss: {val_loss_cal:.4f}")
+    print(f"Test Acc: {cal_acc:.4f} (raw {raw_acc:.4f}) | Test LogLoss: {cal_loss:.4f} (prior {prior_loss:.4f})")
+    print(f"Test Brier: {brier:.4f} | Top-label ECE: {ece:.4f} | Majority baseline: {baseline_acc:.4f}")
+    if trading:
+        print(f"OOS Trading Sim: {trading}")
     print(classification_report(y_te, cal_te_pred, zero_division=0))
+
+    # Hard OOS deployment gate (DEF-010)
+    gate_ok = np.isfinite(cal_loss) and (
+        cal_loss <= prior_loss * 1.05 or cal_acc >= baseline_acc or trading.get("expectancy_r", -1.0) > 0.0
+    )
+    if enforce_gate and not gate_ok:
+        raise QualityGateError(
+            f"{name} failed OOS quality gate: LogLoss={cal_loss:.4f} > prior*1.05 ({prior_loss*1.05:.4f}) "
+            f"and Acc={cal_acc:.4f} < baseline ({baseline_acc:.4f}). Refusing to deploy."
+        )
 
     export_onnx(clf, X.shape[1], out_name, out_path)
     return {
+        "model_type": model_type,
         "sha256": sha256_file(out_path),
         "temperature": temperature,
         "test_acc": cal_acc,
         "test_acc_raw": raw_acc,
+        "test_precision_macro": float(prec),
+        "test_recall_macro": float(rec),
+        "test_f1_macro": float(f1),
         "test_log_loss": cal_loss,
+        "prior_log_loss": prior_loss,
         "test_brier": brier,
         "test_ece": ece,
         "val_log_loss": val_loss_cal,
         "majority_baseline_acc": baseline_acc,
         "test_class_counts": [int(c) for c in counts],
+        "trading": trading,
+        "wfv_folds": wfv_folds,
+        "quality_gate_passed": bool(gate_ok),
     }
 
 
@@ -381,6 +748,11 @@ def run_training(
     point: float = 0.001,
     bars: int = 20000,
     horizon: int = 6,
+    tp_atr: float = 1.5,
+    sl_atr: float = 1.0,
+    slippage_points: float = 20.0,
+    model_type: str = "mlp",
+    enforce_gate: bool = True,
     from_csv: bool = False,
     m5_csv: Path | None = None,
     h1_csv: Path | None = None,
@@ -404,27 +776,35 @@ def run_training(
 
     feat_24, atr = build_market_24_features(df_m5, df_h1, point)
 
-    # Strictly forward-looking labels (no leakage into features)
-    fwd_ret = (df_m5["close"].shift(-horizon) - df_m5["close"]) / atr
-    y_dir = np.where(fwd_ret > 0.75, 0, np.where(fwd_ret < -0.75, 1, 2))  # 0=BUY,1=SELL,2=HOLD
+    # DEF-007: Triple-Barrier labels with spread + slippage + commission
+    y_dir, buy_r, sell_r = compute_triple_barrier_labels(
+        df_m5, atr, point, horizon=horizon, tp_atr=tp_atr, sl_atr=sl_atr, slippage_points=slippage_points
+    )
+    # DEF-006: Forward-looking regime labels (no circularity)
+    y_reg = compute_forward_regime_labels(df_m5, atr, point, horizon=horizon)
 
-    # Regime labels: 0=SIDEWAY,1=BULL,2=BEAR,3=HIGH_VOL,4=ABNORMAL
-    y_reg = np.where((feat_24["atr_expansion"] > 1.5) | (feat_24["spread_atr_ratio"] > 0.25), 4,
-            np.where(feat_24["atr_expansion"] > 0.6, 3,
-            np.where(feat_24["ema20_ema50_atr"] > 0.5, 1,
-            np.where(feat_24["ema20_ema50_atr"] < -0.5, 2, 0))))
-
-    valid = feat_24.notna().all(axis=1) & fwd_ret.notna()
+    idx_mask = np.arange(len(df_m5)) < (len(df_m5) - horizon)
+    valid = feat_24.notna().all(axis=1).to_numpy() & atr.notna().to_numpy() & idx_mask
     X24 = feat_24.loc[valid].to_numpy(dtype=np.float32)
-    y_dir = y_dir[valid.values]
-    y_reg = y_reg[valid.values]
+    y_dir = y_dir[valid]
+    y_reg = y_reg[valid]
+    buy_r = buy_r[valid]
+    sell_r = sell_r[valid]
 
     sym_token = sanitize_symbol_token(symbol)
     dir_filename = f"ob_maat_direction_{sym_token}_v1.onnx"
     reg_filename = f"ob_maat_regime_{sym_token}_v1.onnx"
+    embargo = max(horizon, 12)
 
-    dir_res = train_and_evaluate(X24, y_dir, 3, f"Direction ({sym_token})", "probabilities", out_dir / dir_filename)
-    reg_res = train_and_evaluate(X24, y_reg, 5, f"Regime ({sym_token})", "regime_probs", out_dir / reg_filename)
+    dir_res = train_and_evaluate(
+        X24, y_dir, 3, f"Direction ({sym_token})", "probabilities", out_dir / dir_filename,
+        purge=horizon, embargo=embargo, model_type=model_type, enforce_gate=enforce_gate,
+        buy_r=buy_r, sell_r=sell_r,
+    )
+    reg_res = train_and_evaluate(
+        X24, y_reg, 5, f"Regime ({sym_token})", "regime_probs", out_dir / reg_filename,
+        purge=horizon, embargo=embargo, model_type=model_type, enforce_gate=enforce_gate,
+    )
     dir_sha, dir_acc = dir_res["sha256"], dir_res["test_acc"]
     reg_sha, reg_acc = reg_res["sha256"], reg_res["test_acc"]
     calibration_path = write_calibration_file(out_dir, symbol, dir_res["temperature"])
@@ -502,7 +882,12 @@ def main():
     parser.add_argument("--symbol", default="XAUUSDm")
     parser.add_argument("--point", type=float, default=0.001)
     parser.add_argument("--bars", type=int, default=20000)
-    parser.add_argument("--horizon", type=int, default=6, help="Forward M5 bars for direction label")
+    parser.add_argument("--horizon", type=int, default=6, help="Forward bars for triple-barrier horizon")
+    parser.add_argument("--tp-atr", type=float, default=1.5)
+    parser.add_argument("--sl-atr", type=float, default=1.0)
+    parser.add_argument("--slippage-points", type=float, default=20.0)
+    parser.add_argument("--model-type", choices=["mlp", "hgb", "rf"], default="mlp")
+    parser.add_argument("--no-gate", action="store_true", help="Disable OOS quality deployment gate")
     parser.add_argument("--from-csv", action="store_true", help="Train from MT5-exported CSVs instead of MetaTrader5 package")
     parser.add_argument("--m5-csv", type=Path, default=None)
     parser.add_argument("--h1-csv", type=Path, default=None)
@@ -517,6 +902,11 @@ def main():
         point=args.point,
         bars=args.bars,
         horizon=args.horizon,
+        tp_atr=args.tp_atr,
+        sl_atr=args.sl_atr,
+        slippage_points=args.slippage_points,
+        model_type=args.model_type,
+        enforce_gate=not args.no_gate,
         from_csv=args.from_csv,
         m5_csv=args.m5_csv,
         h1_csv=args.h1_csv,

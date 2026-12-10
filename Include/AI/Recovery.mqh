@@ -183,12 +183,40 @@ private:
    AIStatusInfo        m_status_info;
    bool                m_onnx_required;
    datetime            m_last_bar_time;
+   double              m_feature_drift_ema;
+   double              m_confidence_ema;
+   int                 m_eval_count;
+
+   void                ResolveSpecForKey(const string model_key,
+                                         const string fallback_prefix,
+                                         const string explicit_sha,
+                                         string &out_path,
+                                         string &out_version,
+                                         string &out_sha) const
+   {
+      out_path    = CONNXModelRunner::ResolveSymbolModelPath(fallback_prefix, _Symbol);
+      out_version = "1.0.0";
+      out_sha     = explicit_sha;
+
+      string mf_file = "", mf_ver = "1.0.0", mf_sha = "";
+      if(CONNXModelRunner::ResolveManifestModelSpec(model_key, _Symbol, mf_file, mf_ver, mf_sha))
+      {
+         if(CONNXModelRunner::ModelFileExists(mf_file))
+            out_path = mf_file;
+         out_version = mf_ver;
+         if(StringLen(out_sha) == 0 && StringLen(mf_sha) > 0 && out_path == mf_file)
+            out_sha = mf_sha;
+      }
+   }
 
 public:
                        CAIManager()
    {
-      m_onnx_required = true;
-      m_last_bar_time = 0;
+      m_onnx_required     = true;
+      m_last_bar_time     = 0;
+      m_feature_drift_ema = 0.0;
+      m_confidence_ema    = 0.0;
+      m_eval_count        = 0;
       m_status_info.Reset();
    }
 
@@ -204,13 +232,17 @@ public:
       m_status_info.Reset();
 
       bool feat_ok = m_features.Init(tf);
-      string dir_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_direction", _Symbol);
-      string reg_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_regime", _Symbol);
-      string rec_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_recovery", _Symbol);
-      bool dir_ok  = m_direction.Init(dir_path, "", "1.0.0", onnx_required,
+      string dir_path = "", dir_ver = "1.0.0", dir_sha = "";
+      string reg_path = "", reg_ver = "1.0.0", reg_sha = "";
+      string rec_path = "", rec_ver = "1.0.0", rec_sha = "";
+      ResolveSpecForKey("direction", "Models/ob_maat_direction", "", dir_path, dir_ver, dir_sha);
+      ResolveSpecForKey("regime",    "Models/ob_maat_regime",    "", reg_path, reg_ver, reg_sha);
+      ResolveSpecForKey("recovery",  "Models/ob_maat_recovery",  "", rec_path, rec_ver, rec_sha);
+
+      bool dir_ok  = m_direction.Init(dir_path, dir_sha, dir_ver, onnx_required,
                                       CONNXModelRunner::ResolveCalibrationTemperature("direction_temperature", _Symbol));
-      bool reg_ok  = m_regime.Init(reg_path, "", "1.0.0", false);
-      bool rec_ok  = m_recovery.Init(rec_path, "", "1.0.0", false);
+      bool reg_ok  = m_regime.Init(reg_path, reg_sha, reg_ver, false);
+      bool rec_ok  = m_recovery.Init(rec_path, rec_sha, rec_ver, false);
 
       RefreshStatus();
       if(!feat_ok)
@@ -238,13 +270,17 @@ public:
    bool                ReloadModels(const string dir_sha256 = "", const string reg_sha256 = "")
    {
       m_last_bar_time = 0;
-      string dir_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_direction", _Symbol);
-      string reg_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_regime", _Symbol);
-      string rec_path = CONNXModelRunner::ResolveSymbolModelPath("Models/ob_maat_recovery", _Symbol);
-      bool dir_ok = m_direction.Init(dir_path, dir_sha256, "1.0.0", m_onnx_required,
+      string dir_path = "", dir_ver = "1.0.0", dir_sha = "";
+      string reg_path = "", reg_ver = "1.0.0", reg_sha = "";
+      string rec_path = "", rec_ver = "1.0.0", rec_sha = "";
+      ResolveSpecForKey("direction", "Models/ob_maat_direction", dir_sha256, dir_path, dir_ver, dir_sha);
+      ResolveSpecForKey("regime",    "Models/ob_maat_regime",    reg_sha256, reg_path, reg_ver, reg_sha);
+      ResolveSpecForKey("recovery",  "Models/ob_maat_recovery",  "",         rec_path, rec_ver, rec_sha);
+
+      bool dir_ok = m_direction.Init(dir_path, dir_sha, dir_ver, m_onnx_required,
                                      CONNXModelRunner::ResolveCalibrationTemperature("direction_temperature", _Symbol));
-      bool reg_ok = m_regime.Init(reg_path, reg_sha256, "1.0.0", false);
-      bool rec_ok = m_recovery.Init(rec_path, "", "1.0.0", false);
+      bool reg_ok = m_regime.Init(reg_path, reg_sha, reg_ver, false);
+      bool rec_ok = m_recovery.Init(rec_path, rec_sha, rec_ver, false);
 
       RefreshStatus();
       if(m_onnx_required && !dir_ok)
@@ -279,10 +315,19 @@ public:
          float mkt_feat[];
          if(m_features.ExtractMarketFeatures(mkt_feat))
          {
+            const double cur_drift = m_features.GetLastDriftRatio();
+            m_feature_drift_ema = (m_eval_count == 0) ? cur_drift : (0.95 * m_feature_drift_ema + 0.05 * cur_drift);
             if(m_direction.GetStatus() == STATUS_ACTIVE)
-               m_direction.Evaluate(bar_time, mkt_feat, force_event);
+            {
+               if(m_direction.Evaluate(bar_time, mkt_feat, force_event))
+               {
+                  const double cur_margin = m_direction.GetEdgeMargin();
+                  m_confidence_ema = (m_eval_count == 0) ? cur_margin : (0.95 * m_confidence_ema + 0.05 * cur_margin);
+               }
+            }
             if(m_regime.GetStatus() == STATUS_ACTIVE)
                m_regime.Evaluate(bar_time, mkt_feat, force_event);
+            m_eval_count++;
          }
 
          if(m_recovery.GetStatus() == STATUS_ACTIVE)
@@ -318,6 +363,9 @@ public:
    }
 
    AIStatusInfo        GetStatusInfo() const { return m_status_info; }
+   double              GetFeatureDriftEMA() const { return m_feature_drift_ema; }
+   double              GetConfidenceEMA() const   { return m_confidence_ema; }
+   bool                IsDriftWarning() const     { return (m_eval_count >= 20 && (m_feature_drift_ema > 0.15 || m_confidence_ema < 0.04)); }
    bool                IsMandatoryMissingOrError() const
    {
       return (m_onnx_required && m_status_info.status != STATUS_ACTIVE);

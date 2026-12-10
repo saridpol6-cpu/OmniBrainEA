@@ -148,7 +148,7 @@ void OnStart()
               "RiskGate blocks NewEntry in SCAN_ONLY");
    AssertTrue(rm.ValidateGridAdd(DIR_BUY, 1.10000, 1.09500, 0.01, cfg_scan, spec, profile, ai, pos, REGIME_SIDEWAY, 10.0, 1, rg) == false && rg.block_code == "SCAN_ONLY",
               "RiskGate blocks GridAdd in SCAN_ONLY");
-   AssertTrue(rm.ValidateHedgeAdd(DIR_SELL, 1.10000, 0.0, 0.01, cfg_scan, spec, profile, ai, pos, REGIME_SIDEWAY, 10.0, 1, rg) == false && rg.block_code == "SCAN_ONLY",
+   AssertTrue(rm.ValidateHedgeAdd(DIR_SELL, 1.10000, 1.10500, 0.01, cfg_scan, spec, profile, ai, pos, REGIME_SIDEWAY, 10.0, 1, rg) == false && rg.block_code == "SCAN_ONLY",
               "RiskGate blocks HedgeAdd in SCAN_ONLY");
 
    // 2b. Safe Mode blocks NewEntry/GridAdd/HedgeAdd, but permits RiskReduction
@@ -159,10 +159,18 @@ void OnStart()
               "RiskGate blocks NewEntry in SafeMode");
    AssertTrue(rm.ValidateGridAdd(DIR_BUY, 1.10000, 1.09500, 0.01, cfg, spec, profile, ai, pos, REGIME_SIDEWAY, 10.0, 1, rg) == false,
               "RiskGate blocks GridAdd in SafeMode");
-   AssertTrue(rm.ValidateHedgeAdd(DIR_SELL, 1.10000, 0.0, 0.01, cfg, spec, profile, ai, pos, REGIME_SIDEWAY, 10.0, 1, rg) == false,
+   AssertTrue(rm.ValidateHedgeAdd(DIR_SELL, 1.10000, 1.10500, 0.01, cfg, spec, profile, ai, pos, REGIME_SIDEWAY, 10.0, 1, rg) == false,
               "RiskGate blocks HedgeAdd in SafeMode");
    AssertTrue(rm.ValidateRiskReduction(DIR_BUY, 1.10000, 0.01, cfg, spec, profile, ai, pos, REGIME_BULL_TREND, 10.0, 1, rg) == true && rg.block_code == "PASS_REDUCE",
               "RiskGate permits RiskReduction during SafeMode");
+
+   // 2c. DEF-002: HedgeAdd and GridAdd require valid hard Stop Loss (MISSING_SL)
+   CRiskManager rm_sl;
+   rm_sl.Init(cfg);
+   AssertTrue(rm_sl.ValidateGridAdd(DIR_BUY, 1.10000, 0.0, 0.01, cfg, spec, profile, ai, pos, REGIME_SIDEWAY, 10.0, 1, rg) == false && rg.block_code == "MISSING_SL",
+              "DEF-002: RiskGate blocks GridAdd without Stop Loss (MISSING_SL)");
+   AssertTrue(rm_sl.ValidateHedgeAdd(DIR_SELL, 1.10000, 0.0, 0.01, cfg, spec, profile, ai, pos, REGIME_SIDEWAY, 10.0, 1, rg) == false && rg.block_code == "MISSING_SL",
+              "DEF-002: RiskGate blocks HedgeAdd without Stop Loss (MISSING_SL)");
 
    PrintFormat("=== OB-MAAT Test_RiskGate_And_SafeMode END: PASS=%d FAIL=%d ===", g_passed, g_failed);
 }

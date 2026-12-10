@@ -347,7 +347,7 @@ public:
       GridEvalResult res;
       res.Reset();
       res.max_levels   = m_config.max_levels;
-      res.evaluated_at = TimeCurrent();
+      res.evaluated_at = TimeTradeServer();
 
       // 1. Optional & OFF by default
       if(!m_config.enabled)
@@ -431,8 +431,12 @@ public:
       }
 
       double spread_points = (ask - bid) / spec.point;
-      double max_spread    = MathMin(m_config.max_spread_points, profile.max_spread_points);
-      double max_spr_ratio = MathMin(m_config.max_spread_atr_ratio, profile.max_spread_atr_ratio);
+      double max_spread    = (profile.validated && profile.max_spread_points > 0.0)
+                             ? profile.max_spread_points
+                             : m_config.max_spread_points;
+      double max_spr_ratio = (profile.validated && profile.max_spread_atr_ratio > 0.0)
+                             ? MathMin(m_config.max_spread_atr_ratio, profile.max_spread_atr_ratio)
+                             : m_config.max_spread_atr_ratio;
 
       if(spread_points > max_spread || (spread_points / atr_points) > max_spr_ratio)
       {
@@ -502,7 +506,7 @@ public:
       // 11. Cooldown check
       if(m_config.min_cooldown_sec > 0 && pos_state.last_open_time > 0)
       {
-         if((TimeCurrent() - pos_state.last_open_time) < m_config.min_cooldown_sec)
+         if((TimeTradeServer() - pos_state.last_open_time) < m_config.min_cooldown_sec)
          {
             res.status     = STATUS_ACTIVE;
             res.block_code = "COOLDOWN";

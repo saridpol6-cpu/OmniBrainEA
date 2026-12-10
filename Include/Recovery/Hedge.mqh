@@ -78,6 +78,7 @@ struct HedgeEvalResult
    ENUM_SYSTEM_STATUS    status;
    ENUM_SIGNAL_DIRECTION hedge_direction;
    double                target_volume;          // Volume to open, reduce by, or close
+   double                suggested_sl;           // Deterministic hard SL for new hedge
    double                current_hedge_volume;
    double                current_hedge_ratio;
    double                net_exposure_volume;    // Signed net volume (buy - sell)
@@ -100,6 +101,7 @@ struct HedgeEvalResult
       status                = STATUS_INACTIVE;
       hedge_direction       = DIR_NONE;
       target_volume         = 0.0;
+      suggested_sl          = 0.0;
       current_hedge_volume  = 0.0;
       current_hedge_ratio   = 0.0;
       net_exposure_volume   = 0.0;
@@ -123,13 +125,14 @@ struct HedgeEvalResult
 //+------------------------------------------------------------------+
 struct HedgeExposureSnapshot
 {
-   int      buy_count;
-   int      sell_count;
-   double   buy_volume;
-   double   sell_volume;
-   double   net_volume;
-   double   net_floating_pnl;
-   double   observed_comm_per_lot;
+   int                   buy_count;
+   int                   sell_count;
+   double                buy_volume;
+   double                sell_volume;
+   double                net_volume;
+   double                net_floating_pnl;
+   double                observed_comm_per_lot;
+   ENUM_SIGNAL_DIRECTION oldest_primary_dir;
 
    void Reset()
    {
@@ -140,6 +143,7 @@ struct HedgeExposureSnapshot
       net_volume            = 0.0;
       net_floating_pnl      = 0.0;
       observed_comm_per_lot = 0.0;
+      oldest_primary_dir    = DIR_NONE;
    }
 };
 
@@ -307,6 +311,7 @@ private:
       ArrayResize(pos_ids, total);
       ArrayResize(pos_vols, total);
       int  pos_id_count = 0;
+      datetime oldest_primary_time = 0;
 
       for(int i = total - 1; i >= 0; i--)
       {
@@ -325,9 +330,20 @@ private:
          double vol    = PositionGetDouble(POSITION_VOLUME);
          double prof   = PositionGetDouble(POSITION_PROFIT);
          double swap   = PositionGetDouble(POSITION_SWAP);
+         datetime ot   = (datetime)PositionGetInteger(POSITION_TIME);
+         string cmt    = PositionGetString(POSITION_COMMENT);
 
          if(vol <= 0.0)
             continue;
+
+         if(StringFind(cmt, "OB_HEDGE") < 0)
+         {
+            if(oldest_primary_time == 0 || ot < oldest_primary_time)
+            {
+               oldest_primary_time     = ot;
+               snap.oldest_primary_dir = (pos_type == POSITION_TYPE_BUY) ? DIR_BUY : DIR_SELL;
+            }
+         }
 
          if(pos_type == POSITION_TYPE_BUY)
          {
@@ -445,6 +461,8 @@ public:
       res.net_exposure_volume = snap.net_volume;
 
       ENUM_SIGNAL_DIRECTION primary_dir = basket.primary_direction;
+      if(primary_dir == DIR_NONE)
+         primary_dir = snap.oldest_primary_dir;
       if(primary_dir == DIR_NONE)
       {
          if(snap.buy_volume > snap.sell_volume)      primary_dir = DIR_BUY;
@@ -682,10 +700,20 @@ public:
          return res;
       }
 
-      // Candidate hedge approved by cost/risk check — still requires RiskGate
+      // Candidate hedge approved by cost/risk check — compute hard SL & require RiskGate
+      const double sl_dist_pts = MathMax(atr_points * 2.5, (double)(spec.stops_level + 10));
+      double sl_raw = (hedge_dir == DIR_BUY)
+                      ? (entry_price - sl_dist_pts * spec.point)
+                      : (entry_price + sl_dist_pts * spec.point);
+      if(spec.tick_size > 0.0)
+         sl_raw = NormalizeDouble(MathRound(sl_raw / spec.tick_size) * spec.tick_size, spec.digits);
+      else
+         sl_raw = NormalizeDouble(sl_raw, spec.digits);
+
       res.action             = HEDGE_ACTION_OPEN;
       res.status             = STATUS_ACTIVE;
       res.target_volume      = candidate_vol;
+      res.suggested_sl       = sl_raw;
       res.block_code         = "NONE";
       res.reason             = "Hedge candidate reduces net risk (pending RiskGate)";
       res.requires_risk_gate = true;

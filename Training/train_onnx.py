@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -32,6 +33,53 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: f.read(65536), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def default_common_files_dir() -> Path:
+    appdata = os.environ.get("APPDATA", "")
+    if appdata:
+        return Path(appdata) / "MetaQuotes" / "Terminal" / "Common" / "Files"
+    return Path.home() / "AppData" / "Roaming" / "MetaQuotes" / "Terminal" / "Common" / "Files"
+
+
+def copy_models_to_dir(src_dir: Path, dst_dir: Path, filenames: list[str]) -> list[Path]:
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    copied: list[Path] = []
+    for fname in filenames:
+        src = src_dir / fname
+        if not src.exists():
+            continue
+        dst = dst_dir / fname
+        if src.resolve() == dst.resolve():
+            copied.append(dst)
+            continue
+        tmp = dst.with_suffix(dst.suffix + ".tmp")
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dst)
+        copied.append(dst)
+    return copied
+
+
+def sync_model_artifacts(
+    src_dir: Path,
+    filenames: list[str],
+    repo_models: Path | None = None,
+    common_files: Path | None = None,
+    terminal_data_path: Path | None = None,
+) -> list[Path]:
+    targets: list[Path] = []
+    if repo_models is not None:
+        targets.append(repo_models)
+    if common_files is not None:
+        targets.append(common_files / "Models")
+    if terminal_data_path is not None:
+        targets.append(terminal_data_path / "MQL5" / "Models")
+        targets.append(terminal_data_path / "MQL5" / "Files" / "Models")
+
+    copied_paths: list[Path] = []
+    for target in targets:
+        copied_paths.extend(copy_models_to_dir(src_dir, target, filenames))
+    return copied_paths
 
 
 def load_csv_bars(m5_csv: Path, h1_csv: Path):
@@ -225,10 +273,14 @@ def run_training(
     h1_csv: Path | None = None,
     out_dir: Path | None = None,
     manifest_path: Path | None = None,
+    common_files: Path | None = None,
+    terminal_data_path: Path | None = None,
+    sync_targets: bool = True,
 ):
     root = Path(__file__).resolve().parent.parent
-    out_dir = out_dir or (root / "Models")
-    manifest_path = manifest_path or (root / "Models/manifest.json")
+    repo_models = root / "Models"
+    out_dir = out_dir or repo_models
+    manifest_path = manifest_path or (out_dir / "manifest.json")
 
     if from_csv:
         if m5_csv is None or h1_csv is None:
@@ -263,23 +315,47 @@ def run_training(
 
     if manifest_path.exists():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        manifest["models_present"] = True
-        symbol_models = manifest.setdefault("symbol_models", {})
-        symbol_models[sym_token] = {
-            "symbol": symbol,
-            "direction": {
-                "file": f"Models/{dir_filename}",
-                "version": "1.0.0",
-                "sha256": dir_sha,
-            },
-            "regime": {
-                "file": f"Models/{reg_filename}",
-                "version": "1.0.0",
-                "sha256": reg_sha,
-            },
+    else:
+        manifest = {
+            "manifest_version": "1.0.0",
+            "system": "OB-MAAT",
+            "feature_schema_version": "1.0.0",
+            "models_present": True,
+            "symbol_models": {},
         }
-        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-        print(f"\nUpdated {manifest_path} with per-symbol ({sym_token}) ONNX SHA-256 checksums.")
+    manifest["models_present"] = True
+    symbol_models = manifest.setdefault("symbol_models", {})
+    symbol_models[sym_token] = {
+        "symbol": symbol,
+        "direction": {
+            "file": f"Models/{dir_filename}",
+            "version": "1.0.0",
+            "sha256": dir_sha,
+        },
+        "regime": {
+            "file": f"Models/{reg_filename}",
+            "version": "1.0.0",
+            "sha256": reg_sha,
+        },
+    }
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_manifest = manifest_path.with_suffix(".json.tmp")
+    tmp_manifest.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    os.replace(tmp_manifest, manifest_path)
+    print(f"\nUpdated {manifest_path} with per-symbol ({sym_token}) ONNX SHA-256 checksums.")
+
+    if sync_targets:
+        is_repo_out = out_dir.resolve() == repo_models.resolve()
+        effective_common = common_files or (default_common_files_dir() if is_repo_out else None)
+        copied = sync_model_artifacts(
+            src_dir=out_dir,
+            filenames=[dir_filename, reg_filename, "manifest.json"],
+            repo_models=None,
+            common_files=effective_common,
+            terminal_data_path=terminal_data_path,
+        )
+        if copied:
+            print(f"Synced model artifacts to {len(copied)} destination file(s).")
 
     return {
         "symbol": symbol,
@@ -304,6 +380,8 @@ def main():
     parser.add_argument("--h1-csv", type=Path, default=None)
     parser.add_argument("--out-dir", type=Path, default=None)
     parser.add_argument("--manifest-path", type=Path, default=None)
+    parser.add_argument("--common-files", type=Path, default=None)
+    parser.add_argument("--terminal-data-path", type=Path, default=None)
     args = parser.parse_args()
 
     run_training(
@@ -316,6 +394,8 @@ def main():
         h1_csv=args.h1_csv,
         out_dir=args.out_dir,
         manifest_path=args.manifest_path,
+        common_files=args.common_files,
+        terminal_data_path=args.terminal_data_path,
     )
 
 

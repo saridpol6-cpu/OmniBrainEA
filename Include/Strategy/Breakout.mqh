@@ -115,6 +115,8 @@ public:
          return false; // Breakout bar lacks expansion
 
       const double tp_mult = MathMax(2.0, profile.default_tp_atr_mult);
+      const double min_r   = MathMax(1.8, profile.min_expected_r);
+      const double spread_pts = (ask > bid && spec.point > 0.0) ? ((ask - bid) / spec.point) : 0.0;
 
       // Bullish breakout above compressed box
       if(m_rates[1].close > box_high && m_rates[1].close > m_rates[1].open &&
@@ -132,7 +134,10 @@ public:
          if(risk <= spec.point)
             return false;
 
-         const double tp = NormalizeDouble(entry + MathMax(2.0 * risk, tp_mult * atr), spec.digits);
+         const double tp_dist = MathMax(min_r * risk, tp_mult * atr);
+         if(spread_pts > 0.0 && (tp_dist / spec.point) < 3.0 * spread_pts)
+            return false;
+         const double tp = NormalizeDouble(entry + tp_dist, spec.digits);
 
          out.direction     = DIR_BUY;
          out.strategy_name = "COMPRESSION_BREAKOUT";
@@ -144,7 +149,7 @@ public:
          out.rationale     = StringFormat("15-bar box compression (%.2f ATR) broken upward with expansion", box_height / atr);
          out.invalidation  = StringFormat("Close back below %.5f (failed breakout)", sl);
          out.bar_time      = m_rates[1].time;
-         out.is_valid      = (out.expected_r >= 1.5);
+         out.is_valid      = (out.expected_r >= min_r);
          return out.is_valid;
       }
 
@@ -163,7 +168,10 @@ public:
          if(risk <= spec.point)
             return false;
 
-         const double tp = NormalizeDouble(entry - MathMax(2.0 * risk, tp_mult * atr), spec.digits);
+         const double tp_dist = MathMax(min_r * risk, tp_mult * atr);
+         if(spread_pts > 0.0 && (tp_dist / spec.point) < 3.0 * spread_pts)
+            return false;
+         const double tp = NormalizeDouble(entry - tp_dist, spec.digits);
 
          out.direction     = DIR_SELL;
          out.strategy_name = "COMPRESSION_BREAKOUT";
@@ -175,7 +183,7 @@ public:
          out.rationale     = StringFormat("15-bar box compression (%.2f ATR) broken downward with expansion", box_height / atr);
          out.invalidation  = StringFormat("Close back above %.5f (failed breakout)", sl);
          out.bar_time      = m_rates[1].time;
-         out.is_valid      = (out.expected_r >= 1.5);
+         out.is_valid      = (out.expected_r >= min_r);
          return out.is_valid;
       }
 

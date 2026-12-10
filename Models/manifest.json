@@ -259,5 +259,20 @@
         "EXIT"
       ]
     }
+  },
+  "symbol_models": {
+    "BTCUSDm": {
+      "symbol": "BTCUSDm",
+      "direction": {
+        "file": "Models/ob_maat_direction_BTCUSDm_v1.onnx",
+        "version": "1.0.0",
+        "sha256": "b93fac70e8368a73169fdfb571c69ec591b1cce5b294ba4e10617c64b86b8440"
+      },
+      "regime": {
+        "file": "Models/ob_maat_regime_BTCUSDm_v1.onnx",
+        "version": "1.0.0",
+        "sha256": "1d71e5dce36a799ecdb5f9a3cdca3bd2c6612bf38da0362a3c2345020d1a87c0"
+      }
+    }
   }
 }

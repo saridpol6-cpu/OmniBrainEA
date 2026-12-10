@@ -128,6 +128,8 @@ public:
 
       const double sl_mult = (profile.default_sl_atr_mult > 0.5) ? profile.default_sl_atr_mult : 1.5;
       const double tp_mult = (profile.default_tp_atr_mult > 1.0) ? profile.default_tp_atr_mult : 2.5;
+      const double min_r   = MathMax(1.8, profile.min_expected_r);
+      const double spread_pts = (ask > bid && spec.point > 0.0) ? ((ask - bid) / spec.point) : 0.0;
 
       // BUY: Bull regime + MTF aligned + pullback into EMA20/50 zone + bullish resumption
       if(regime.regime == REGIME_BULL_TREND && mtf.buy_aligned && m_ema_f[1] > m_ema_s[1])
@@ -152,7 +154,9 @@ public:
             if(risk <= spec.point)
                return false;
 
-            const double tp_dist  = MathMax(tp_mult * atr, 2.0 * risk);
+            const double tp_dist  = MathMax(tp_mult * atr, min_r * risk);
+            if(spread_pts > 0.0 && (tp_dist / spec.point) < 3.0 * spread_pts)
+               return false;
             const double tp       = NormalizeDouble(entry + tp_dist, spec.digits);
 
             out.direction     = DIR_BUY;
@@ -165,7 +169,7 @@ public:
             out.rationale     = StringFormat("Bull trend pullback to EMA20/50; ADX=%.1f; MTF=%s", regime.adx_value, mtf.bias_label);
             out.invalidation  = StringFormat("Close below %.5f (pullback swing low)", sl);
             out.bar_time      = m_rates[1].time;
-            out.is_valid      = (out.expected_r >= 1.5);
+            out.is_valid      = (out.expected_r >= min_r);
             return out.is_valid;
          }
       }
@@ -193,7 +197,9 @@ public:
             if(risk <= spec.point)
                return false;
 
-            const double tp_dist  = MathMax(tp_mult * atr, 2.0 * risk);
+            const double tp_dist  = MathMax(tp_mult * atr, min_r * risk);
+            if(spread_pts > 0.0 && (tp_dist / spec.point) < 3.0 * spread_pts)
+               return false;
             const double tp       = NormalizeDouble(entry - tp_dist, spec.digits);
 
             out.direction     = DIR_SELL;
@@ -206,7 +212,7 @@ public:
             out.rationale     = StringFormat("Bear trend pullback to EMA20/50; ADX=%.1f; MTF=%s", regime.adx_value, mtf.bias_label);
             out.invalidation  = StringFormat("Close above %.5f (pullback swing high)", sl);
             out.bar_time      = m_rates[1].time;
-            out.is_valid      = (out.expected_r >= 1.5);
+            out.is_valid      = (out.expected_r >= min_r);
             return out.is_valid;
          }
       }

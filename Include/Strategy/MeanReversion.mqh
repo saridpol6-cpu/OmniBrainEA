@@ -124,6 +124,8 @@ public:
          return false;
 
       const double sl_mult = MathMax(1.0, profile.default_sl_atr_mult);
+      const double min_r   = MathMax(1.8, profile.min_expected_r);
+      const double spread_pts = (ask > bid && spec.point > 0.0) ? ((ask - bid) / spec.point) : 0.0;
 
       // BUY fade at lower band with rejection close back inside
       const bool touched_lower = (m_rates[1].low <= m_bb_lower[1] || m_rates[2].low <= m_bb_lower[2]);
@@ -139,7 +141,9 @@ public:
             return false;
 
          const double exp_r = (tp - entry) / risk;
-         if(exp_r < 1.2)
+         if(exp_r < min_r)
+            return false;
+         if(spread_pts > 0.0 && ((tp - entry) / spec.point) < 3.0 * spread_pts)
             return false;
 
          out.direction     = DIR_BUY;
@@ -170,7 +174,9 @@ public:
             return false;
 
          const double exp_r = (entry - tp) / risk;
-         if(exp_r < 1.2)
+         if(exp_r < min_r)
+            return false;
+         if(spread_pts > 0.0 && ((entry - tp) / spec.point) < 3.0 * spread_pts)
             return false;
 
          out.direction     = DIR_SELL;

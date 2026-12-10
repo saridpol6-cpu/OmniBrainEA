@@ -4,6 +4,10 @@
 //|                  Shared Enums, Structs, Constants & Invariants   |
 //|                                                                  |
 //| Version History:                                                 |
+//|   v1.4.0 (2026-12-10) - Per-asset behavior profiles (BTC/XAU/XAG/|
+//|                         US30/USOIL), historical spread &         |
+//|                         deviation modes, strategy weighting &    |
+//|                         worthwhile R:R gates                     |
 //|   v1.3.0 (2026-12-10) - Per-asset/symbol ONNX model naming &     |
 //|                         fallback, auto-backup & version sync     |
 //|   v1.2.0 (2026-12-10) - Collapsible Dashboard, Adaptive Trailing |
@@ -20,7 +24,7 @@
 //+------------------------------------------------------------------+
 #define OB_MAAT_NAME                "OMNIBRAIN AI | MULTI-ASSET ADAPTIVE TRADER"
 #define OB_MAAT_SHORT_NAME          "OB-MAAT"
-#define OB_MAAT_VERSION             "1.3.0"
+#define OB_MAAT_VERSION             "1.4.0"
 
 // Hard architectural invariants (cannot be overridden by AI or UI)
 #define OB_INVARIANT_SINGLE_SYMBOL  true
@@ -78,6 +82,40 @@ enum ENUM_ASSET_CLASS
    ASSET_STOCK_CFD,
    ASSET_GENERIC_CFD,
    ASSET_UNKNOWN
+};
+
+//+------------------------------------------------------------------+
+//| Target Asset Selector (Auto-detect or Explicit Override)         |
+//+------------------------------------------------------------------+
+enum ENUM_TARGET_ASSET
+{
+   ASSET_PICK_AUTO = 0,
+   ASSET_PICK_BTC,
+   ASSET_PICK_XAU,
+   ASSET_PICK_XAG,
+   ASSET_PICK_US30,
+   ASSET_PICK_USOIL
+};
+
+//+------------------------------------------------------------------+
+//| Spread & Deviation Computation Mode                              |
+//+------------------------------------------------------------------+
+enum ENUM_SPREAD_MODE
+{
+   SPREAD_MODE_AUTO_HIST = 0,
+   SPREAD_MODE_MANUAL
+};
+
+//+------------------------------------------------------------------+
+//| Model Training Lookback Period Preset                            |
+//+------------------------------------------------------------------+
+enum ENUM_TRAIN_PERIOD
+{
+   TRAIN_PERIOD_30D = 0,
+   TRAIN_PERIOD_90D,
+   TRAIN_PERIOD_180D,
+   TRAIN_PERIOD_365D,
+   TRAIN_PERIOD_CUSTOM
 };
 
 //+------------------------------------------------------------------+
@@ -281,22 +319,36 @@ struct AssetProfileConfig
    double           default_tp_atr_mult;
    double           grid_spacing_atr_mult;
    double           max_slippage_points;
+   double           min_expected_r;
+   double           weight_trend;
+   double           weight_mr;
+   double           weight_breakout;
+   double           weight_structure;
+   double           hist_avg_spread_points;
+   double           recommended_deviation_points;
    bool             allow_overnight;
    bool             validated;
 
    void Reset()
    {
-      asset_class          = ASSET_UNKNOWN;
-      max_spread_points    = 50.0;
-      max_spread_atr_ratio = 0.25;
-      min_atr_points       = 5.0;
-      max_atr_points       = 5000.0;
-      default_sl_atr_mult  = 1.5;
-      default_tp_atr_mult  = 2.5;
-      grid_spacing_atr_mult= 1.2;
-      max_slippage_points  = 20.0;
-      allow_overnight      = true;
-      validated            = false;
+      asset_class                  = ASSET_UNKNOWN;
+      max_spread_points            = 50.0;
+      max_spread_atr_ratio         = 0.25;
+      min_atr_points               = 5.0;
+      max_atr_points               = 5000.0;
+      default_sl_atr_mult          = 1.5;
+      default_tp_atr_mult          = 2.5;
+      grid_spacing_atr_mult        = 1.2;
+      max_slippage_points          = 20.0;
+      min_expected_r               = 1.8;
+      weight_trend                 = 1.0;
+      weight_mr                    = 1.0;
+      weight_breakout              = 1.0;
+      weight_structure             = 1.0;
+      hist_avg_spread_points       = 0.0;
+      recommended_deviation_points = 20.0;
+      allow_overnight              = true;
+      validated                    = false;
    }
 };
 

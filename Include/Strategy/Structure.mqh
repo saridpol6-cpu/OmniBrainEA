@@ -97,6 +97,9 @@ public:
       if(atr <= 0.0)
          return false;
 
+      const double min_r      = MathMax(1.8, profile.min_expected_r);
+      const double spread_pts = (ask > bid && spec.point > 0.0) ? ((ask - bid) / spec.point) : 0.0;
+
       // Find most recent confirmed swing high and swing low (2-bar fractal, starting from bar 3)
       double last_swing_high = 0.0;
       double prev_swing_high = 0.0;
@@ -157,7 +160,10 @@ public:
          if(risk <= spec.point)
             return false;
 
-         const double tp = NormalizeDouble(entry + MathMax(2.0 * risk, profile.default_tp_atr_mult * atr), spec.digits);
+         const double tp_dist = MathMax(min_r * risk, profile.default_tp_atr_mult * atr);
+         if(spread_pts > 0.0 && (tp_dist / spec.point) < 3.0 * spread_pts)
+            return false;
+         const double tp = NormalizeDouble(entry + tp_dist, spec.digits);
 
          out.direction     = DIR_BUY;
          out.strategy_name = "STRUCTURE_SMC";
@@ -172,7 +178,7 @@ public:
                                           has_bull_fvg ? "FVG" : "");
          out.invalidation  = StringFormat("Close below %.5f (swing/sweep low)", sl);
          out.bar_time      = m_rates[1].time;
-         out.is_valid      = (out.expected_r >= 1.5);
+         out.is_valid      = (out.expected_r >= min_r);
          return out.is_valid;
       }
 
@@ -194,7 +200,10 @@ public:
          if(risk <= spec.point)
             return false;
 
-         const double tp = NormalizeDouble(entry - MathMax(2.0 * risk, profile.default_tp_atr_mult * atr), spec.digits);
+         const double tp_dist = MathMax(min_r * risk, profile.default_tp_atr_mult * atr);
+         if(spread_pts > 0.0 && (tp_dist / spec.point) < 3.0 * spread_pts)
+            return false;
+         const double tp = NormalizeDouble(entry - tp_dist, spec.digits);
 
          out.direction     = DIR_SELL;
          out.strategy_name = "STRUCTURE_SMC";
@@ -209,7 +218,7 @@ public:
                                           has_bear_fvg ? "FVG" : "");
          out.invalidation  = StringFormat("Close above %.5f (swing/sweep high)", sl);
          out.bar_time      = m_rates[1].time;
-         out.is_valid      = (out.expected_r >= 1.5);
+         out.is_valid      = (out.expected_r >= min_r);
          return out.is_valid;
       }
 

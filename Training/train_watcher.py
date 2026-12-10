@@ -8,18 +8,10 @@ and writes train_status.json for EA hot-reload.
 import argparse
 import json
 import os
-import shutil
 import time
 from pathlib import Path
 
-from train_onnx import run_training
-
-
-def default_common_files_dir() -> Path:
-    appdata = os.environ.get("APPDATA", "")
-    if appdata:
-        return Path(appdata) / "MetaQuotes" / "Terminal" / "Common" / "Files"
-    return Path.home() / "AppData" / "Roaming" / "MetaQuotes" / "Terminal" / "Common" / "Files"
+from train_onnx import default_common_files_dir, run_training
 
 
 def write_status(status_path: Path, payload: dict):
@@ -28,7 +20,7 @@ def write_status(status_path: Path, payload: dict):
     os.replace(tmp, status_path)
 
 
-def process_request(req_path: Path, common_files: Path, repo_root: Path):
+def process_request(req_path: Path, common_files: Path, repo_root: Path, cli_terminal_data_path: Path | None = None):
     req = json.loads(req_path.read_text(encoding="utf-8"))
     if req.get("status") != "PENDING":
         return
@@ -43,8 +35,8 @@ def process_request(req_path: Path, common_files: Path, repo_root: Path):
         m5_csv = work_dir / req.get("m5_csv", "train_m5.csv")
         h1_csv = work_dir / req.get("h1_csv", "train_h1.csv")
         repo_models = repo_root / "Models"
-        common_models = common_files / "Models"
-        common_models.mkdir(parents=True, exist_ok=True)
+        raw_tdp = str(req.get("terminal_data_path") or "").strip()
+        terminal_data_path = Path(raw_tdp) if raw_tdp else cli_terminal_data_path
 
         metrics = run_training(
             symbol=req.get("symbol", "XAUUSDm"),
@@ -55,16 +47,10 @@ def process_request(req_path: Path, common_files: Path, repo_root: Path):
             h1_csv=h1_csv,
             out_dir=repo_models,
             manifest_path=repo_models / "manifest.json",
+            common_files=common_files,
+            terminal_data_path=terminal_data_path,
+            sync_targets=True,
         )
-
-        # Mirror updated per-symbol models + manifest to MT5 Common/Files/Models for instant EA hot-reload
-        for fname in (metrics["dir_file"], metrics["reg_file"], "manifest.json"):
-            src = repo_models / fname
-            if src.exists():
-                dst = common_models / fname
-                tmp = dst.with_suffix(dst.suffix + ".tmp")
-                shutil.copy2(src, tmp)
-                os.replace(tmp, dst)
 
         req["status"] = "PROCESSED"
         req_path.write_text(json.dumps(req, indent=2), encoding="utf-8")
@@ -103,6 +89,7 @@ def process_request(req_path: Path, common_files: Path, repo_root: Path):
 def main():
     parser = argparse.ArgumentParser(description="OB-MAAT ONNX Training Watcher")
     parser.add_argument("--common-files", type=Path, default=default_common_files_dir())
+    parser.add_argument("--terminal-data-path", type=Path, default=None)
     parser.add_argument("--poll-sec", type=float, default=1.0)
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args()
@@ -114,7 +101,7 @@ def main():
     while True:
         if req_path.exists():
             try:
-                process_request(req_path, args.common_files, repo_root)
+                process_request(req_path, args.common_files, repo_root, args.terminal_data_path)
             except Exception as exc:
                 print(f"[WATCHER ERROR] {exc}")
         if args.once:

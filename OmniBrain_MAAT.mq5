@@ -13,7 +13,7 @@
 //|   v1.0.0 (2026-12-09) - Initial OB-MAAT institutional EA release |
 //+------------------------------------------------------------------+
 #property copyright "OB-MAAT"
-#property version   "1.30"
+#property version   "1.40"
 #property strict
 #property tester_file "Models\\ob_maat_direction_v1.onnx"
 #property tester_file "Models\\ob_maat_regime_v1.onnx"
@@ -22,7 +22,7 @@
 //--- Core & Diagnostics
 //+------------------------------------------------------------------+
 //| BUNDLED MODULES (35 headers in topological order)             |
-//| EA Version: v1.3.0 (#property version 1.30)                     |
+//| EA Version: v1.4.0 (#property version 1.40)                     |
 //+------------------------------------------------------------------+
 
 //=== BEGIN BUNDLED: Include/Core/Contracts.mqh ===
@@ -32,6 +32,10 @@
 //|                  Shared Enums, Structs, Constants & Invariants   |
 //|                                                                  |
 //| Version History:                                                 |
+//|   v1.4.0 (2026-12-10) - Per-asset behavior profiles (BTC/XAU/XAG/|
+//|                         US30/USOIL), historical spread &         |
+//|                         deviation modes, strategy weighting &    |
+//|                         worthwhile R:R gates                     |
 //|   v1.3.0 (2026-12-10) - Per-asset/symbol ONNX model naming &     |
 //|                         fallback, auto-backup & version sync     |
 //|   v1.2.0 (2026-12-10) - Collapsible Dashboard, Adaptive Trailing |
@@ -46,7 +50,7 @@
 //+------------------------------------------------------------------+
 #define OB_MAAT_NAME                "OMNIBRAIN AI | MULTI-ASSET ADAPTIVE TRADER"
 #define OB_MAAT_SHORT_NAME          "OB-MAAT"
-#define OB_MAAT_VERSION             "1.3.0"
+#define OB_MAAT_VERSION             "1.4.0"
 
 // Hard architectural invariants (cannot be overridden by AI or UI)
 #define OB_INVARIANT_SINGLE_SYMBOL  true
@@ -104,6 +108,40 @@ enum ENUM_ASSET_CLASS
    ASSET_STOCK_CFD,
    ASSET_GENERIC_CFD,
    ASSET_UNKNOWN
+};
+
+//+------------------------------------------------------------------+
+//| Target Asset Selector (Auto-detect or Explicit Override)         |
+//+------------------------------------------------------------------+
+enum ENUM_TARGET_ASSET
+{
+   ASSET_PICK_AUTO = 0,
+   ASSET_PICK_BTC,
+   ASSET_PICK_XAU,
+   ASSET_PICK_XAG,
+   ASSET_PICK_US30,
+   ASSET_PICK_USOIL
+};
+
+//+------------------------------------------------------------------+
+//| Spread & Deviation Computation Mode                              |
+//+------------------------------------------------------------------+
+enum ENUM_SPREAD_MODE
+{
+   SPREAD_MODE_AUTO_HIST = 0,
+   SPREAD_MODE_MANUAL
+};
+
+//+------------------------------------------------------------------+
+//| Model Training Lookback Period Preset                            |
+//+------------------------------------------------------------------+
+enum ENUM_TRAIN_PERIOD
+{
+   TRAIN_PERIOD_30D = 0,
+   TRAIN_PERIOD_90D,
+   TRAIN_PERIOD_180D,
+   TRAIN_PERIOD_365D,
+   TRAIN_PERIOD_CUSTOM
 };
 
 //+------------------------------------------------------------------+
@@ -307,22 +345,36 @@ struct AssetProfileConfig
    double           default_tp_atr_mult;
    double           grid_spacing_atr_mult;
    double           max_slippage_points;
+   double           min_expected_r;
+   double           weight_trend;
+   double           weight_mr;
+   double           weight_breakout;
+   double           weight_structure;
+   double           hist_avg_spread_points;
+   double           recommended_deviation_points;
    bool             allow_overnight;
    bool             validated;
 
    void Reset()
    {
-      asset_class          = ASSET_UNKNOWN;
-      max_spread_points    = 50.0;
-      max_spread_atr_ratio = 0.25;
-      min_atr_points       = 5.0;
-      max_atr_points       = 5000.0;
-      default_sl_atr_mult  = 1.5;
-      default_tp_atr_mult  = 2.5;
-      grid_spacing_atr_mult= 1.2;
-      max_slippage_points  = 20.0;
-      allow_overnight      = true;
-      validated            = false;
+      asset_class                  = ASSET_UNKNOWN;
+      max_spread_points            = 50.0;
+      max_spread_atr_ratio         = 0.25;
+      min_atr_points               = 5.0;
+      max_atr_points               = 5000.0;
+      default_sl_atr_mult          = 1.5;
+      default_tp_atr_mult          = 2.5;
+      grid_spacing_atr_mult        = 1.2;
+      max_slippage_points          = 20.0;
+      min_expected_r               = 1.8;
+      weight_trend                 = 1.0;
+      weight_mr                    = 1.0;
+      weight_breakout              = 1.0;
+      weight_structure             = 1.0;
+      hist_avg_spread_points       = 0.0;
+      recommended_deviation_points = 20.0;
+      allow_overnight              = true;
+      validated                    = false;
    }
 };
 
@@ -1144,13 +1196,23 @@ public:
 class CSymbolSpec
 {
 private:
-   SymbolSpecInfo m_spec;
+   SymbolSpecInfo  m_spec;
+   double          m_hist_avg_spread;
+   datetime        m_hist_spread_bar_time;
+   datetime        m_hist_spread_calc_time;
+   ENUM_TIMEFRAMES m_hist_spread_tf;
+   int             m_hist_spread_lookback;
 
 public:
    CSymbolSpec()
    {
       m_spec.Reset();
-      m_spec.symbol = _Symbol;
+      m_spec.symbol           = _Symbol;
+      m_hist_avg_spread       = 0.0;
+      m_hist_spread_bar_time  = 0;
+      m_hist_spread_calc_time = 0;
+      m_hist_spread_tf        = PERIOD_M5;
+      m_hist_spread_lookback  = 0;
    }
 
    bool Refresh(const bool force = false)
@@ -1226,6 +1288,78 @@ public:
       if(!SymbolInfoTick(_Symbol, tick) || m_spec.point <= 0.0)
          return 0.0;
       return (tick.ask - tick.bid) / m_spec.point;
+   }
+
+   double ComputeHistoricalAverageSpread(const ENUM_TIMEFRAMES tf = PERIOD_M5, const int lookback_bars = 500)
+   {
+      const int bars = MathMax(1, MathMin(lookback_bars, 2000));
+      const datetime now     = TimeCurrent();
+      const datetime cur_bar = iTime(_Symbol, tf, 0);
+
+      if(m_hist_avg_spread > 0.0 &&
+         m_hist_spread_tf == tf &&
+         m_hist_spread_lookback == bars &&
+         cur_bar > 0 && cur_bar == m_hist_spread_bar_time &&
+         m_hist_spread_calc_time > 0 && now >= m_hist_spread_calc_time && (now - m_hist_spread_calc_time) < 60)
+      {
+         return m_hist_avg_spread;
+      }
+
+      double sum = 0.0;
+      int valid_cnt = 0;
+
+      int spreads[];
+      const int copied = CopySpread(_Symbol, tf, 0, bars, spreads);
+      if(copied > 0)
+      {
+         for(int i = 0; i < copied; i++)
+         {
+            if(spreads[i] > 0)
+            {
+               sum += (double)spreads[i];
+               valid_cnt++;
+            }
+         }
+      }
+
+      if(valid_cnt == 0)
+      {
+         MqlRates rates[];
+         const int r_copied = CopyRates(_Symbol, tf, 0, bars, rates);
+         if(r_copied > 0)
+         {
+            for(int i = 0; i < r_copied; i++)
+            {
+               if(rates[i].spread > 0)
+               {
+                  sum += (double)rates[i].spread;
+                  valid_cnt++;
+               }
+            }
+         }
+      }
+
+      if(valid_cnt > 0)
+      {
+         m_hist_avg_spread       = sum / (double)valid_cnt;
+         m_hist_spread_bar_time  = cur_bar;
+         m_hist_spread_calc_time = now;
+         m_hist_spread_tf        = tf;
+         m_hist_spread_lookback  = bars;
+      }
+      else
+      {
+         const double cur_spread = GetSpreadPoints();
+         if(cur_spread > 0.0)
+            m_hist_avg_spread = cur_spread;
+      }
+
+      return m_hist_avg_spread;
+   }
+
+   double GetHistoricalAvgSpread() const
+   {
+      return m_hist_avg_spread;
    }
 
    int GetQuoteAgeSeconds() const
@@ -1482,6 +1616,10 @@ private:
    AssetProfileConfig     m_profile;
    AdaptiveTrailingConfig m_trailing;
    double                 m_cached_user_max_spread;
+   double                 m_cached_user_deviation;
+   double                 m_cached_hist_spread;
+   ENUM_TARGET_ASSET      m_cached_target_asset;
+   ENUM_SPREAD_MODE       m_cached_spread_mode;
    int                    m_cached_digits;
    ENUM_SYMBOL_CALC_MODE  m_cached_calc_mode;
    string                 m_cached_symbol;
@@ -1507,6 +1645,43 @@ private:
    static bool IsBTCSymbol(const string sym_upper)
    {
       return (StringFind(sym_upper, "BTC") >= 0 || StringFind(sym_upper, "BITCOIN") >= 0);
+   }
+
+   static bool IsXAUSymbol(const string sym_upper)
+   {
+      return (StringFind(sym_upper, "XAU") >= 0 || StringFind(sym_upper, "GOLD") >= 0);
+   }
+
+   static bool IsXAGSymbol(const string sym_upper)
+   {
+      return (StringFind(sym_upper, "XAG") >= 0 || StringFind(sym_upper, "SILVER") >= 0);
+   }
+
+   static bool IsUS30Symbol(const string sym_upper)
+   {
+      string us30_tokens[] = {"US30", "DJ30", "WS30", "DOW"};
+      return ContainsAny(sym_upper, us30_tokens);
+   }
+
+   static bool IsUSOilSymbol(const string sym_upper)
+   {
+      if(StringFind(sym_upper, "USOIL") >= 0 || StringFind(sym_upper, "WTI") >= 0 || StringFind(sym_upper, "XTI") >= 0)
+         return true;
+      if(StringFind(sym_upper, "OIL") >= 0 && StringFind(sym_upper, "UKOIL") < 0 && StringFind(sym_upper, "BRENT") < 0)
+         return true;
+      return false;
+   }
+
+   static ENUM_TARGET_ASSET ResolveTargetAsset(const ENUM_TARGET_ASSET requested, const string sym_upper)
+   {
+      if(requested != ASSET_PICK_AUTO)
+         return requested;
+      if(IsBTCSymbol(sym_upper))   return ASSET_PICK_BTC;
+      if(IsXAUSymbol(sym_upper))   return ASSET_PICK_XAU;
+      if(IsXAGSymbol(sym_upper))   return ASSET_PICK_XAG;
+      if(IsUS30Symbol(sym_upper))  return ASSET_PICK_US30;
+      if(IsUSOilSymbol(sym_upper)) return ASSET_PICK_USOIL;
+      return ASSET_PICK_AUTO;
    }
 
    static bool IsCryptoSymbol(const string sym_upper, const string path_upper)
@@ -1614,6 +1789,10 @@ public:
       m_profile.Reset();
       m_trailing.Reset();
       m_cached_user_max_spread = -1.0;
+      m_cached_user_deviation  = -1.0;
+      m_cached_hist_spread     = -1.0;
+      m_cached_target_asset    = ASSET_PICK_AUTO;
+      m_cached_spread_mode     = SPREAD_MODE_AUTO_HIST;
       m_cached_digits          = -1;
       m_cached_calc_mode       = (ENUM_SYMBOL_CALC_MODE)-1;
       m_cached_symbol          = "";
@@ -1621,7 +1800,8 @@ public:
 
    static AdaptiveTrailingConfig ResolveTrailingConfig(const AssetProfileConfig &profile,
                                                        const SymbolSpecInfo &spec,
-                                                       const string symbol = "")
+                                                       const string symbol = "",
+                                                       const ENUM_TARGET_ASSET target_asset = ASSET_PICK_AUTO)
    {
       AdaptiveTrailingConfig tr;
       tr.Reset();
@@ -1631,65 +1811,124 @@ public:
          sym_upper = _Symbol;
       StringToUpper(sym_upper);
 
+      const ENUM_TARGET_ASSET resolved_asset = ResolveTargetAsset(target_asset, sym_upper);
       const double scale = ComputeAssetPointScale(profile.asset_class, spec, sym_upper);
 
-      switch(profile.asset_class)
+      if(resolved_asset == ASSET_PICK_BTC)
       {
-         case ASSET_FOREX:
-            tr.trail_start_r         = 1.0;
-            tr.trail_start_atr_mult  = 1.4;
-            tr.trail_dist_atr_mult   = 1.0;
-            tr.trail_step_atr_mult   = 0.15;
-            tr.min_trail_dist_points = MathMax(8.0, 60.0 * scale);
-            tr.min_trail_step_points = MathMax(2.0, 10.0 * scale);
-            tr.be_trigger_r          = 0.80;
-            tr.be_offset_atr_mult    = 0.05;
-            break;
+         tr.be_trigger_r          = 1.00;
+         tr.trail_start_r         = 1.30;
+         tr.trail_start_atr_mult  = 1.80;
+         tr.trail_dist_atr_mult   = 1.40;
+         tr.trail_step_atr_mult   = 0.25;
+         tr.min_trail_dist_points = 250.0 * scale;
+         tr.min_trail_step_points = 40.0 * scale;
+         tr.be_offset_atr_mult    = 0.08;
+      }
+      else if(resolved_asset == ASSET_PICK_XAU)
+      {
+         tr.be_trigger_r          = 0.85;
+         tr.trail_start_r         = 1.10;
+         tr.trail_start_atr_mult  = 1.50;
+         tr.trail_dist_atr_mult   = 1.20;
+         tr.trail_step_atr_mult   = 0.20;
+         tr.min_trail_dist_points = 120.0 * scale;
+         tr.min_trail_step_points = 20.0 * scale;
+         tr.be_offset_atr_mult    = 0.06;
+      }
+      else if(resolved_asset == ASSET_PICK_XAG)
+      {
+         tr.be_trigger_r          = 0.95;
+         tr.trail_start_r         = 1.20;
+         tr.trail_start_atr_mult  = 1.60;
+         tr.trail_dist_atr_mult   = 1.30;
+         tr.trail_step_atr_mult   = 0.22;
+         tr.min_trail_dist_points = 120.0 * scale;
+         tr.min_trail_step_points = 20.0 * scale;
+         tr.be_offset_atr_mult    = 0.06;
+      }
+      else if(resolved_asset == ASSET_PICK_US30)
+      {
+         tr.be_trigger_r          = 0.80;
+         tr.trail_start_r         = 1.05;
+         tr.trail_start_atr_mult  = 1.40;
+         tr.trail_dist_atr_mult   = 1.10;
+         tr.trail_step_atr_mult   = 0.20;
+         tr.min_trail_dist_points = 100.0 * scale;
+         tr.min_trail_step_points = 15.0 * scale;
+         tr.be_offset_atr_mult    = 0.05;
+      }
+      else if(resolved_asset == ASSET_PICK_USOIL)
+      {
+         tr.be_trigger_r          = 0.85;
+         tr.trail_start_r         = 1.10;
+         tr.trail_start_atr_mult  = 1.50;
+         tr.trail_dist_atr_mult   = 1.15;
+         tr.trail_step_atr_mult   = 0.20;
+         tr.min_trail_dist_points = 100.0 * scale;
+         tr.min_trail_step_points = 15.0 * scale;
+         tr.be_offset_atr_mult    = 0.05;
+      }
+      else
+      {
+         switch(profile.asset_class)
+         {
+            case ASSET_FOREX:
+               tr.trail_start_r         = 1.0;
+               tr.trail_start_atr_mult  = 1.4;
+               tr.trail_dist_atr_mult   = 1.0;
+               tr.trail_step_atr_mult   = 0.15;
+               tr.min_trail_dist_points = MathMax(8.0, 60.0 * scale);
+               tr.min_trail_step_points = MathMax(2.0, 10.0 * scale);
+               tr.be_trigger_r          = 0.80;
+               tr.be_offset_atr_mult    = 0.05;
+               break;
 
-         case ASSET_METALS:
-            tr.trail_start_r         = 1.0;
-            tr.trail_start_atr_mult  = 1.5;
-            tr.trail_dist_atr_mult   = 1.2;
-            tr.trail_step_atr_mult   = 0.20;
-            tr.min_trail_dist_points = 120.0 * scale;
-            tr.min_trail_step_points = 20.0 * scale;
-            tr.be_trigger_r          = 0.85;
-            tr.be_offset_atr_mult    = 0.06;
-            break;
+            case ASSET_METALS:
+               tr.trail_start_r         = 1.10;
+               tr.trail_start_atr_mult  = 1.5;
+               tr.trail_dist_atr_mult   = 1.2;
+               tr.trail_step_atr_mult   = 0.20;
+               tr.min_trail_dist_points = 120.0 * scale;
+               tr.min_trail_step_points = 20.0 * scale;
+               tr.be_trigger_r          = 0.85;
+               tr.be_offset_atr_mult    = 0.06;
+               break;
 
-         case ASSET_CRYPTO_CFD:
-            tr.trail_start_r         = 1.2;
-            tr.trail_start_atr_mult  = 1.8;
-            tr.trail_dist_atr_mult   = 1.4;
-            tr.trail_step_atr_mult   = 0.25;
-            tr.min_trail_dist_points = (IsBTCSymbol(sym_upper) ? 250.0 : 150.0) * scale;
-            tr.min_trail_step_points = (IsBTCSymbol(sym_upper) ? 40.0 : 25.0) * scale;
-            tr.be_trigger_r          = 0.90;
-            tr.be_offset_atr_mult    = 0.08;
-            break;
+            case ASSET_CRYPTO_CFD:
+               tr.trail_start_r         = 1.2;
+               tr.trail_start_atr_mult  = 1.8;
+               tr.trail_dist_atr_mult   = 1.4;
+               tr.trail_step_atr_mult   = 0.25;
+               tr.min_trail_dist_points = 150.0 * scale;
+               tr.min_trail_step_points = 25.0 * scale;
+               tr.be_trigger_r          = 0.90;
+               tr.be_offset_atr_mult    = 0.08;
+               break;
 
-         case ASSET_ENERGY:
-         case ASSET_INDEX_CFD:
-            tr.trail_start_r         = 1.1;
-            tr.trail_start_atr_mult  = 1.5;
-            tr.trail_dist_atr_mult   = 1.15;
-            tr.trail_step_atr_mult   = 0.20;
-            tr.min_trail_dist_points = 100.0 * scale;
-            tr.min_trail_step_points = 15.0 * scale;
-            tr.be_trigger_r          = 0.85;
-            tr.be_offset_atr_mult    = 0.05;
-            break;
+            case ASSET_ENERGY:
+            case ASSET_INDEX_CFD:
+               tr.trail_start_r         = 1.1;
+               tr.trail_start_atr_mult  = 1.5;
+               tr.trail_dist_atr_mult   = 1.15;
+               tr.trail_step_atr_mult   = 0.20;
+               tr.min_trail_dist_points = 100.0 * scale;
+               tr.min_trail_step_points = 15.0 * scale;
+               tr.be_trigger_r          = 0.85;
+               tr.be_offset_atr_mult    = 0.05;
+               break;
 
-         default:
-            tr.trail_start_r         = 1.0;
-            tr.trail_start_atr_mult  = 1.5;
-            tr.trail_dist_atr_mult   = 1.1;
-            tr.trail_step_atr_mult   = 0.20;
-            tr.min_trail_dist_points = 80.0;
-            tr.min_trail_step_points = 15.0;
-            tr.be_trigger_r          = 0.80;
-            tr.be_offset_atr_mult    = 0.05;
-            break;
+            default:
+               tr.trail_start_r         = 1.0;
+               tr.trail_start_atr_mult  = 1.5;
+               tr.trail_dist_atr_mult   = 1.1;
+               tr.trail_step_atr_mult   = 0.20;
+               tr.min_trail_dist_points = 80.0;
+               tr.min_trail_step_points = 15.0;
+               tr.be_trigger_r          = 0.80;
+               tr.be_offset_atr_mult    = 0.05;
+               break;
+         }
       }
 
       tr.trail_start_r        = ClampD(tr.trail_start_r, 0.5, 3.0);
@@ -1702,7 +1941,11 @@ public:
       return tr;
    }
 
-   bool BuildProfile(const CSymbolSpec &spec_mgr, const double user_max_spread_points = 0.0)
+   bool BuildProfile(CSymbolSpec &spec_mgr,
+                     const double user_max_spread_points = 0.0,
+                     const ENUM_TARGET_ASSET target_asset = ASSET_PICK_AUTO,
+                     const ENUM_SPREAD_MODE spread_mode = SPREAD_MODE_AUTO_HIST,
+                     const double user_deviation_points = 0.0)
    {
       SymbolSpecInfo spec = spec_mgr.GetSpec();
       if(!spec.is_valid)
@@ -1710,11 +1953,19 @@ public:
          m_profile.Reset();
          m_trailing.Reset();
          m_cached_user_max_spread = -1.0;
+         m_cached_user_deviation  = -1.0;
+         m_cached_hist_spread     = -1.0;
          return false;
       }
 
+      const double hist_spread = spec_mgr.ComputeHistoricalAverageSpread();
+
       if(m_profile.validated &&
          MathAbs(m_cached_user_max_spread - user_max_spread_points) < 1e-9 &&
+         MathAbs(m_cached_user_deviation - user_deviation_points) < 1e-9 &&
+         MathAbs(m_cached_hist_spread - hist_spread) < 1e-6 &&
+         m_cached_target_asset == target_asset &&
+         m_cached_spread_mode == spread_mode &&
          m_cached_digits == spec.digits &&
          m_cached_calc_mode == spec.calc_mode &&
          m_cached_symbol == spec.symbol)
@@ -1725,88 +1976,236 @@ public:
       string sym_upper = (spec.symbol != "") ? spec.symbol : _Symbol;
       StringToUpper(sym_upper);
 
-      m_profile.asset_class = DetectAssetClass(spec);
+      const ENUM_TARGET_ASSET resolved_asset = ResolveTargetAsset(target_asset, sym_upper);
+
+      if(resolved_asset == ASSET_PICK_BTC)        m_profile.asset_class = ASSET_CRYPTO_CFD;
+      else if(resolved_asset == ASSET_PICK_XAU)   m_profile.asset_class = ASSET_METALS;
+      else if(resolved_asset == ASSET_PICK_XAG)   m_profile.asset_class = ASSET_METALS;
+      else if(resolved_asset == ASSET_PICK_US30)  m_profile.asset_class = ASSET_INDEX_CFD;
+      else if(resolved_asset == ASSET_PICK_USOIL) m_profile.asset_class = ASSET_ENERGY;
+      else                                        m_profile.asset_class = DetectAssetClass(spec);
+
       const double scale = ComputeAssetPointScale(m_profile.asset_class, spec, sym_upper);
 
-      // Adaptive defaults with strict clamped min/max per asset class & symbol scale
-      switch(m_profile.asset_class)
+      double hist_spread_mult = 2.2;
+      double hist_dev_mult    = 0.50;
+      double spread_floor     = 5.0;
+      double spread_ceil      = 100000.0;
+
+      // Per-asset research-backed table (#34) + FX/other fallback
+      if(resolved_asset == ASSET_PICK_BTC)
       {
-         case ASSET_FOREX:
-            m_profile.max_spread_points     = MathMax(5.0, 35.0 * scale);
-            m_profile.max_spread_atr_ratio  = 0.22;
-            m_profile.min_atr_points        = MathMax(2.0, 15.0 * scale);
-            m_profile.max_atr_points        = MathMax(250.0, 2500.0 * scale);
-            m_profile.default_sl_atr_mult   = 1.5;
-            m_profile.default_tp_atr_mult   = 2.5;
-            m_profile.grid_spacing_atr_mult = 1.2;
-            m_profile.max_slippage_points   = MathMax(3.0, 15.0 * scale);
-            m_profile.allow_overnight       = true;
-            break;
-
-         case ASSET_METALS:
+         m_profile.max_spread_points     = 500.0 * scale;
+         m_profile.max_spread_atr_ratio  = 0.30;
+         m_profile.min_atr_points        = 40.0 * scale;
+         m_profile.max_atr_points        = 50000.0 * scale;
+         m_profile.default_sl_atr_mult   = 2.00;
+         m_profile.default_tp_atr_mult   = 4.00;
+         m_profile.grid_spacing_atr_mult = 1.60;
+         m_profile.max_slippage_points   = 80.0 * scale;
+         m_profile.min_expected_r        = 2.0;
+         m_profile.weight_structure      = 1.25;
+         m_profile.weight_trend          = 1.10;
+         m_profile.weight_breakout       = 0.85;
+         m_profile.weight_mr             = 0.00;
+         m_profile.allow_overnight       = true;
+         hist_spread_mult                = 2.5;
+         hist_dev_mult                   = 0.60;
+         spread_floor                    = 20.0;
+      }
+      else if(resolved_asset == ASSET_PICK_XAU)
+      {
+         m_profile.max_spread_points     = 80.0 * scale;
+         m_profile.max_spread_atr_ratio  = 0.25;
+         m_profile.min_atr_points        = 30.0 * scale;
+         m_profile.max_atr_points        = 8000.0 * scale;
+         m_profile.default_sl_atr_mult   = 1.60;
+         m_profile.default_tp_atr_mult   = 3.20;
+         m_profile.grid_spacing_atr_mult = 1.35;
+         m_profile.max_slippage_points   = 30.0 * scale;
+         m_profile.min_expected_r        = 1.9;
+         m_profile.weight_trend          = 1.20;
+         m_profile.weight_structure      = 1.15;
+         m_profile.weight_breakout       = 1.00;
+         m_profile.weight_mr             = 0.65;
+         m_profile.allow_overnight       = true;
+         hist_spread_mult                = 2.2;
+         hist_dev_mult                   = 0.50;
+         spread_floor                    = 10.0;
+      }
+      else if(resolved_asset == ASSET_PICK_XAG)
+      {
+         m_profile.max_spread_points     = 60.0 * scale;
+         m_profile.max_spread_atr_ratio  = 0.25;
+         m_profile.min_atr_points        = 30.0 * scale;
+         m_profile.max_atr_points        = 8000.0 * scale;
+         m_profile.default_sl_atr_mult   = 1.80;
+         m_profile.default_tp_atr_mult   = 3.60;
+         m_profile.grid_spacing_atr_mult = 1.40;
+         m_profile.max_slippage_points   = 30.0 * scale;
+         m_profile.min_expected_r        = 2.0;
+         m_profile.weight_structure      = 1.20;
+         m_profile.weight_breakout       = 1.10;
+         m_profile.weight_trend          = 1.00;
+         m_profile.weight_mr             = 0.00;
+         m_profile.allow_overnight       = true;
+         hist_spread_mult                = 2.4;
+         hist_dev_mult                   = 0.55;
+         spread_floor                    = 10.0;
+      }
+      else if(resolved_asset == ASSET_PICK_US30)
+      {
+         m_profile.max_spread_points     = 120.0 * scale;
+         m_profile.max_spread_atr_ratio  = 0.25;
+         m_profile.min_atr_points        = 25.0 * scale;
+         m_profile.max_atr_points        = 15000.0 * scale;
+         m_profile.default_sl_atr_mult   = 1.50;
+         m_profile.default_tp_atr_mult   = 2.80;
+         m_profile.grid_spacing_atr_mult = 1.30;
+         m_profile.max_slippage_points   = 40.0 * scale;
+         m_profile.min_expected_r        = 1.8;
+         m_profile.weight_breakout       = 1.25;
+         m_profile.weight_trend          = 1.20;
+         m_profile.weight_structure      = 1.05;
+         m_profile.weight_mr             = 0.70;
+         m_profile.allow_overnight       = true;
+         hist_spread_mult                = 2.0;
+         hist_dev_mult                   = 0.45;
+         spread_floor                    = 10.0;
+      }
+      else if(resolved_asset == ASSET_PICK_USOIL)
+      {
+         m_profile.max_spread_points     = 120.0 * scale;
+         m_profile.max_spread_atr_ratio  = 0.25;
+         m_profile.min_atr_points        = 25.0 * scale;
+         m_profile.max_atr_points        = 15000.0 * scale;
+         m_profile.default_sl_atr_mult   = 1.60;
+         m_profile.default_tp_atr_mult   = 3.00;
+         m_profile.grid_spacing_atr_mult = 1.35;
+         m_profile.max_slippage_points   = 40.0 * scale;
+         m_profile.min_expected_r        = 1.8;
+         m_profile.weight_breakout       = 1.15;
+         m_profile.weight_structure      = 1.10;
+         m_profile.weight_mr             = 0.95;
+         m_profile.weight_trend          = 0.95;
+         m_profile.allow_overnight       = true;
+         hist_spread_mult                = 2.3;
+         hist_dev_mult                   = 0.50;
+         spread_floor                    = 10.0;
+      }
+      else
+      {
+         switch(m_profile.asset_class)
          {
-            const bool is_silver = (StringFind(sym_upper, "XAG") >= 0 || StringFind(sym_upper, "SILVER") >= 0);
-            m_profile.max_spread_points     = (is_silver ? 60.0 : 80.0) * scale;
-            m_profile.max_spread_atr_ratio  = 0.25;
-            m_profile.min_atr_points        = 30.0 * scale;
-            m_profile.max_atr_points        = 8000.0 * scale;
-            m_profile.default_sl_atr_mult   = 1.6;
-            m_profile.default_tp_atr_mult   = 2.8;
-            m_profile.grid_spacing_atr_mult = 1.35;
-            m_profile.max_slippage_points   = 30.0 * scale;
-            m_profile.allow_overnight       = true;
-            break;
+            case ASSET_FOREX:
+               m_profile.max_spread_points     = MathMax(5.0, 35.0 * scale);
+               m_profile.max_spread_atr_ratio  = 0.22;
+               m_profile.min_atr_points        = MathMax(2.0, 15.0 * scale);
+               m_profile.max_atr_points        = MathMax(250.0, 2500.0 * scale);
+               m_profile.default_sl_atr_mult   = 1.5;
+               m_profile.default_tp_atr_mult   = 2.8;
+               m_profile.grid_spacing_atr_mult = 1.2;
+               m_profile.max_slippage_points   = MathMax(3.0, 15.0 * scale);
+               m_profile.allow_overnight       = true;
+               hist_spread_mult                = 2.2;
+               hist_dev_mult                   = 0.50;
+               break;
+
+            case ASSET_METALS:
+               m_profile.max_spread_points     = 80.0 * scale;
+               m_profile.max_spread_atr_ratio  = 0.25;
+               m_profile.min_atr_points        = 30.0 * scale;
+               m_profile.max_atr_points        = 8000.0 * scale;
+               m_profile.default_sl_atr_mult   = 1.6;
+               m_profile.default_tp_atr_mult   = 3.0;
+               m_profile.grid_spacing_atr_mult = 1.35;
+               m_profile.max_slippage_points   = 30.0 * scale;
+               m_profile.allow_overnight       = true;
+               break;
+
+            case ASSET_CRYPTO_CFD:
+               m_profile.max_spread_points     = 350.0 * scale;
+               m_profile.max_spread_atr_ratio  = 0.30;
+               m_profile.min_atr_points        = 40.0 * scale;
+               m_profile.max_atr_points        = 50000.0 * scale;
+               m_profile.default_sl_atr_mult   = 2.0;
+               m_profile.default_tp_atr_mult   = 3.8;
+               m_profile.grid_spacing_atr_mult = 1.6;
+               m_profile.max_slippage_points   = 50.0 * scale;
+               m_profile.allow_overnight       = true;
+               hist_spread_mult                = 2.5;
+               hist_dev_mult                   = 0.60;
+               break;
+
+            case ASSET_ENERGY:
+            case ASSET_INDEX_CFD:
+               m_profile.max_spread_points     = 120.0 * scale;
+               m_profile.max_spread_atr_ratio  = 0.25;
+               m_profile.min_atr_points        = 25.0 * scale;
+               m_profile.max_atr_points        = 15000.0 * scale;
+               m_profile.default_sl_atr_mult   = 1.6;
+               m_profile.default_tp_atr_mult   = 2.9;
+               m_profile.grid_spacing_atr_mult = 1.35;
+               m_profile.max_slippage_points   = 40.0 * scale;
+               m_profile.allow_overnight       = true;
+               break;
+
+            default:
+               m_profile.max_spread_points     = 100.0;
+               m_profile.max_spread_atr_ratio  = 0.25;
+               m_profile.min_atr_points        = 10.0;
+               m_profile.max_atr_points        = 10000.0;
+               m_profile.default_sl_atr_mult   = 1.5;
+               m_profile.default_tp_atr_mult   = 2.8;
+               m_profile.grid_spacing_atr_mult = 1.2;
+               m_profile.max_slippage_points   = 25.0;
+               m_profile.allow_overnight       = true;
+               break;
          }
-
-         case ASSET_CRYPTO_CFD:
-            m_profile.max_spread_points     = (IsBTCSymbol(sym_upper) ? 500.0 : 350.0) * scale;
-            m_profile.max_spread_atr_ratio  = 0.30;
-            m_profile.min_atr_points        = 40.0 * scale;
-            m_profile.max_atr_points        = 50000.0 * scale;
-            m_profile.default_sl_atr_mult   = 2.0;
-            m_profile.default_tp_atr_mult   = 3.2;
-            m_profile.grid_spacing_atr_mult = 1.6;
-            m_profile.max_slippage_points   = (IsBTCSymbol(sym_upper) ? 80.0 : 50.0) * scale;
-            m_profile.allow_overnight       = true;
-            break;
-
-         case ASSET_ENERGY:
-         case ASSET_INDEX_CFD:
-            m_profile.max_spread_points     = 120.0 * scale;
-            m_profile.max_spread_atr_ratio  = 0.25;
-            m_profile.min_atr_points        = 25.0 * scale;
-            m_profile.max_atr_points        = 15000.0 * scale;
-            m_profile.default_sl_atr_mult   = 1.6;
-            m_profile.default_tp_atr_mult   = 2.6;
-            m_profile.grid_spacing_atr_mult = 1.35;
-            m_profile.max_slippage_points   = 40.0 * scale;
-            m_profile.allow_overnight       = true;
-            break;
-
-         default:
-            m_profile.max_spread_points     = 100.0;
-            m_profile.max_spread_atr_ratio  = 0.25;
-            m_profile.min_atr_points        = 10.0;
-            m_profile.max_atr_points        = 10000.0;
-            m_profile.default_sl_atr_mult   = 1.5;
-            m_profile.default_tp_atr_mult   = 2.5;
-            m_profile.grid_spacing_atr_mult = 1.2;
-            m_profile.max_slippage_points   = 25.0;
-            m_profile.allow_overnight       = true;
-            break;
+         m_profile.min_expected_r   = 1.8;
+         m_profile.weight_trend     = 1.0;
+         m_profile.weight_mr        = 1.0;
+         m_profile.weight_breakout  = 1.0;
+         m_profile.weight_structure = 1.0;
       }
 
-      if(user_max_spread_points > 0.0)
-         m_profile.max_spread_points = ClampD(user_max_spread_points, 1.0, 100000.0);
+      m_profile.hist_avg_spread_points = hist_spread;
+
+      double auto_max_spread = m_profile.max_spread_points;
+      double auto_deviation  = m_profile.max_slippage_points;
+      if(hist_spread > 0.0)
+      {
+         auto_max_spread = ClampD(hist_spread * hist_spread_mult, spread_floor, spread_ceil);
+         auto_deviation  = ClampD(hist_spread * hist_dev_mult, 3.0, 500.0);
+      }
+      m_profile.recommended_deviation_points = auto_deviation;
+
+      if(spread_mode == SPREAD_MODE_AUTO_HIST)
+      {
+         m_profile.max_spread_points   = auto_max_spread;
+         m_profile.max_slippage_points = auto_deviation;
+      }
+      else
+      {
+         if(user_max_spread_points > 0.0)
+            m_profile.max_spread_points = ClampD(user_max_spread_points, 1.0, 100000.0);
+         if(user_deviation_points > 0.0)
+            m_profile.max_slippage_points = ClampD(user_deviation_points, 1.0, 10000.0);
+      }
 
       m_profile.default_sl_atr_mult   = ClampD(m_profile.default_sl_atr_mult, 0.8, 4.0);
       m_profile.default_tp_atr_mult   = ClampD(m_profile.default_tp_atr_mult, 1.0, 6.0);
       m_profile.grid_spacing_atr_mult = ClampD(m_profile.grid_spacing_atr_mult, 0.8, 3.0);
+      m_profile.min_expected_r        = ClampD(m_profile.min_expected_r, 1.5, 4.0);
       m_profile.validated             = true;
 
-      m_trailing = ResolveTrailingConfig(m_profile, spec, sym_upper);
+      m_trailing = ResolveTrailingConfig(m_profile, spec, sym_upper, resolved_asset);
 
       m_cached_user_max_spread        = user_max_spread_points;
+      m_cached_user_deviation         = user_deviation_points;
+      m_cached_hist_spread            = hist_spread;
+      m_cached_target_asset           = target_asset;
+      m_cached_spread_mode            = spread_mode;
       m_cached_digits                 = spec.digits;
       m_cached_calc_mode              = spec.calc_mode;
       m_cached_symbol                 = spec.symbol;
@@ -3742,6 +4141,10 @@ public:
 #define OB_TRAIN_REQ_JSON     "OB_MAAT\\train_request.json"
 #define OB_TRAIN_STATUS_JSON  "OB_MAAT\\train_status.json"
 
+#import "shell32.dll"
+   long ShellExecuteW(long hwnd, string lpOperation, string lpFile, string lpParameters, string lpDirectory, int nShowCmd);
+#import
+
 //+------------------------------------------------------------------+
 //| CModelTrainer: Exports OHLCV CSVs & tracks async Python training |
 //+------------------------------------------------------------------+
@@ -3757,6 +4160,8 @@ private:
    int               m_bars_m5;
    int               m_bars_h1;
    int               m_horizon;
+   string            m_python_path;
+   string            m_train_script;
    string            m_dir_file;
    string            m_reg_file;
    string            m_dir_sha256;
@@ -3781,6 +4186,24 @@ private:
             out += ShortToString(ch);
       }
       return (StringLen(out) > 0) ? out : "UNKNOWN";
+   }
+
+   //--- Escape backslashes and quotes for JSON string literals
+   string            EscapeJsonString(const string s) const
+   {
+      int len = StringLen(s);
+      string out = "";
+      for(int i = 0; i < len; i++)
+      {
+         ushort ch = StringGetCharacter(s, i);
+         if(ch == '\\')
+            out += "\\\\";
+         else if(ch == '"')
+            out += "\\\"";
+         else
+            out += ShortToString(ch);
+      }
+      return out;
    }
 
    //--- Minimal JSON string value extractor (flat key-value JSON)
@@ -3837,10 +4260,21 @@ private:
       exported_count = 0;
       MqlRates rates[];
       ArraySetAsSeries(rates, false); // Chronological oldest -> newest
-      int copied = CopyRates(_Symbol, tf, 1, max_bars, rates);
-      if(copied < 500)
+
+      int avail = Bars(_Symbol, tf);
+      int req_bars = (avail > 1) ? MathMin(max_bars, avail - 1) : max_bars;
+      if(req_bars <= 0)
+         req_bars = max_bars;
+
+      int copied = CopyRates(_Symbol, tf, 1, req_bars, rates);
+      if(copied <= 0 && avail > 1)
+         copied = CopyRates(_Symbol, tf, 1, avail - 1, rates);
+
+      int min_required = (tf == PERIOD_H1) ? 100 : 500;
+      if(copied < min_required)
       {
-         m_last_error = StringFormat("Insufficient %s history for %s (%d bars)", EnumToString(tf), _Symbol, copied);
+         m_last_error = StringFormat("Insufficient %s history for %s (%d bars, need %d)",
+                                     EnumToString(tf), _Symbol, copied, min_required);
          return false;
       }
 
@@ -3891,6 +4325,7 @@ private:
          point = 0.00001;
 
       string sym_token = SanitizeSymbolToken(_Symbol);
+      string term_data_path = TerminalInfoString(TERMINAL_DATA_PATH);
       string json = StringFormat(
          "{\n"
          "  \"request_id\": %I64d,\n"
@@ -3902,17 +4337,19 @@ private:
          "  \"horizon\": %d,\n"
          "  \"m5_csv\": \"%s\",\n"
          "  \"h1_csv\": \"%s\",\n"
+         "  \"terminal_data_path\": \"%s\",\n"
          "  \"status\": \"PENDING\"\n"
          "}\n",
          req_id,
-         _Symbol,
-         sym_token,
+         EscapeJsonString(_Symbol),
+         EscapeJsonString(sym_token),
          point,
          m5_count,
          h1_count,
          m_horizon,
          "train_m5.csv",
-         "train_h1.csv");
+         "train_h1.csv",
+         EscapeJsonString(term_data_path));
 
       FileWriteString(fh, json);
       FileClose(fh);
@@ -3931,6 +4368,8 @@ public:
       m_bars_m5           = 20000;
       m_bars_h1           = 2500;
       m_horizon           = 6;
+      m_python_path       = "python";
+      m_train_script      = "Training\\train_watcher.py";
       m_dir_file          = "";
       m_reg_file          = "";
       m_dir_sha256        = "";
@@ -3939,13 +4378,18 @@ public:
       m_reg_acc           = 0.0;
    }
 
-   void              Configure(const int bars_m5 = 20000, const int bars_h1 = 2500,
-                               const int horizon = 6, const int timeout_sec = 120)
+   void              Configure(const int m5_bars = 20000, const int h1_bars = 2500,
+                               const int horizon = 6, const int timeout_sec = 120,
+                               const string python_path = "", const string script_path = "")
    {
-      m_bars_m5     = MathMax(1000, bars_m5);
-      m_bars_h1     = MathMax(500, bars_h1);
+      m_bars_m5     = MathMax(500, m5_bars);
+      m_bars_h1     = MathMax(100, h1_bars);
       m_horizon     = MathMax(1, horizon);
       m_timeout_sec = MathMax(15, timeout_sec);
+      if(StringLen(python_path) > 0)
+         m_python_path = python_path;
+      if(StringLen(script_path) > 0)
+         m_train_script = script_path;
    }
 
    bool              IsBusy() const
@@ -4003,7 +4447,53 @@ public:
       m_active_request_id = req_id;
       m_started_at        = TimeCurrent();
       m_status            = TRAIN_WAITING_PYTHON;
-      m_status_text       = "Waiting for Python...";
+
+      bool dlls_allowed = (MQLInfoInteger(MQL_DLLS_ALLOWED) != 0) &&
+                          (TerminalInfoInteger(TERMINAL_DLLS_ALLOWED) != 0) &&
+                          (MQLInfoInteger(MQL_TESTER) == 0);
+      if(dlls_allowed)
+      {
+         string common_files = TerminalInfoString(TERMINAL_COMMONDATA_PATH) + "\\Files";
+         string term_data    = TerminalInfoString(TERMINAL_DATA_PATH);
+         string params       = "";
+
+         if(StringFind(m_train_script, "train_onnx.py") >= 0)
+         {
+            double point = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+            if(point <= 0.0)
+               point = 0.00001;
+            params = StringFormat(
+               "\"%s\" --from-csv --symbol \"%s\" --point %.10g --horizon %d --m5-csv \"%s\\%s\" --h1-csv \"%s\\%s\" --common-files \"%s\" --terminal-data-path \"%s\"",
+               m_train_script, _Symbol, point, m_horizon,
+               common_files, OB_TRAIN_M5_CSV,
+               common_files, OB_TRAIN_H1_CSV,
+               common_files, term_data);
+         }
+         else
+         {
+            params = StringFormat(
+               "\"%s\" --once --common-files \"%s\" --terminal-data-path \"%s\"",
+               m_train_script, common_files, term_data);
+         }
+
+         long rc = ShellExecuteW(0, "open", m_python_path, params, "", 0);
+         if(rc > 32)
+         {
+            m_status_text = "Launched Python trainer...";
+            PrintFormat("[ModelTrainer] Launched Python trainer: %s %s", m_python_path, params);
+         }
+         else
+         {
+            m_status_text = StringFormat("Auto-launch failed (rc=%I64d); waiting for watcher", rc);
+            PrintFormat("[ModelTrainer] ShellExecuteW failed (rc=%I64d). Waiting for external train_watcher.py.", rc);
+         }
+      }
+      else
+      {
+         m_status_text = "Waiting for train_watcher.py (DLLs disabled)";
+         Print("[ModelTrainer] DLLs disabled; wrote train_request.json. Run Training/train_watcher.py to train.");
+      }
+
       return true;
    }
 
@@ -4937,6 +5427,8 @@ public:
 
       const double sl_mult = (profile.default_sl_atr_mult > 0.5) ? profile.default_sl_atr_mult : 1.5;
       const double tp_mult = (profile.default_tp_atr_mult > 1.0) ? profile.default_tp_atr_mult : 2.5;
+      const double min_r   = MathMax(1.8, profile.min_expected_r);
+      const double spread_pts = (ask > bid && spec.point > 0.0) ? ((ask - bid) / spec.point) : 0.0;
 
       // BUY: Bull regime + MTF aligned + pullback into EMA20/50 zone + bullish resumption
       if(regime.regime == REGIME_BULL_TREND && mtf.buy_aligned && m_ema_f[1] > m_ema_s[1])
@@ -4961,7 +5453,9 @@ public:
             if(risk <= spec.point)
                return false;
 
-            const double tp_dist  = MathMax(tp_mult * atr, 2.0 * risk);
+            const double tp_dist  = MathMax(tp_mult * atr, min_r * risk);
+            if(spread_pts > 0.0 && (tp_dist / spec.point) < 3.0 * spread_pts)
+               return false;
             const double tp       = NormalizeDouble(entry + tp_dist, spec.digits);
 
             out.direction     = DIR_BUY;
@@ -4974,7 +5468,7 @@ public:
             out.rationale     = StringFormat("Bull trend pullback to EMA20/50; ADX=%.1f; MTF=%s", regime.adx_value, mtf.bias_label);
             out.invalidation  = StringFormat("Close below %.5f (pullback swing low)", sl);
             out.bar_time      = m_rates[1].time;
-            out.is_valid      = (out.expected_r >= 1.5);
+            out.is_valid      = (out.expected_r >= min_r);
             return out.is_valid;
          }
       }
@@ -5002,7 +5496,9 @@ public:
             if(risk <= spec.point)
                return false;
 
-            const double tp_dist  = MathMax(tp_mult * atr, 2.0 * risk);
+            const double tp_dist  = MathMax(tp_mult * atr, min_r * risk);
+            if(spread_pts > 0.0 && (tp_dist / spec.point) < 3.0 * spread_pts)
+               return false;
             const double tp       = NormalizeDouble(entry - tp_dist, spec.digits);
 
             out.direction     = DIR_SELL;
@@ -5015,7 +5511,7 @@ public:
             out.rationale     = StringFormat("Bear trend pullback to EMA20/50; ADX=%.1f; MTF=%s", regime.adx_value, mtf.bias_label);
             out.invalidation  = StringFormat("Close above %.5f (pullback swing high)", sl);
             out.bar_time      = m_rates[1].time;
-            out.is_valid      = (out.expected_r >= 1.5);
+            out.is_valid      = (out.expected_r >= min_r);
             return out.is_valid;
          }
       }
@@ -5149,6 +5645,8 @@ public:
          return false;
 
       const double sl_mult = MathMax(1.0, profile.default_sl_atr_mult);
+      const double min_r   = MathMax(1.8, profile.min_expected_r);
+      const double spread_pts = (ask > bid && spec.point > 0.0) ? ((ask - bid) / spec.point) : 0.0;
 
       // BUY fade at lower band with rejection close back inside
       const bool touched_lower = (m_rates[1].low <= m_bb_lower[1] || m_rates[2].low <= m_bb_lower[2]);
@@ -5164,7 +5662,9 @@ public:
             return false;
 
          const double exp_r = (tp - entry) / risk;
-         if(exp_r < 1.2)
+         if(exp_r < min_r)
+            return false;
+         if(spread_pts > 0.0 && ((tp - entry) / spec.point) < 3.0 * spread_pts)
             return false;
 
          out.direction     = DIR_BUY;
@@ -5195,7 +5695,9 @@ public:
             return false;
 
          const double exp_r = (entry - tp) / risk;
-         if(exp_r < 1.2)
+         if(exp_r < min_r)
+            return false;
+         if(spread_pts > 0.0 && ((entry - tp) / spec.point) < 3.0 * spread_pts)
             return false;
 
          out.direction     = DIR_SELL;
@@ -5332,6 +5834,8 @@ public:
          return false; // Breakout bar lacks expansion
 
       const double tp_mult = MathMax(2.0, profile.default_tp_atr_mult);
+      const double min_r   = MathMax(1.8, profile.min_expected_r);
+      const double spread_pts = (ask > bid && spec.point > 0.0) ? ((ask - bid) / spec.point) : 0.0;
 
       // Bullish breakout above compressed box
       if(m_rates[1].close > box_high && m_rates[1].close > m_rates[1].open &&
@@ -5349,7 +5853,10 @@ public:
          if(risk <= spec.point)
             return false;
 
-         const double tp = NormalizeDouble(entry + MathMax(2.0 * risk, tp_mult * atr), spec.digits);
+         const double tp_dist = MathMax(min_r * risk, tp_mult * atr);
+         if(spread_pts > 0.0 && (tp_dist / spec.point) < 3.0 * spread_pts)
+            return false;
+         const double tp = NormalizeDouble(entry + tp_dist, spec.digits);
 
          out.direction     = DIR_BUY;
          out.strategy_name = "COMPRESSION_BREAKOUT";
@@ -5361,7 +5868,7 @@ public:
          out.rationale     = StringFormat("15-bar box compression (%.2f ATR) broken upward with expansion", box_height / atr);
          out.invalidation  = StringFormat("Close back below %.5f (failed breakout)", sl);
          out.bar_time      = m_rates[1].time;
-         out.is_valid      = (out.expected_r >= 1.5);
+         out.is_valid      = (out.expected_r >= min_r);
          return out.is_valid;
       }
 
@@ -5380,7 +5887,10 @@ public:
          if(risk <= spec.point)
             return false;
 
-         const double tp = NormalizeDouble(entry - MathMax(2.0 * risk, tp_mult * atr), spec.digits);
+         const double tp_dist = MathMax(min_r * risk, tp_mult * atr);
+         if(spread_pts > 0.0 && (tp_dist / spec.point) < 3.0 * spread_pts)
+            return false;
+         const double tp = NormalizeDouble(entry - tp_dist, spec.digits);
 
          out.direction     = DIR_SELL;
          out.strategy_name = "COMPRESSION_BREAKOUT";
@@ -5392,7 +5902,7 @@ public:
          out.rationale     = StringFormat("15-bar box compression (%.2f ATR) broken downward with expansion", box_height / atr);
          out.invalidation  = StringFormat("Close back above %.5f (failed breakout)", sl);
          out.bar_time      = m_rates[1].time;
-         out.is_valid      = (out.expected_r >= 1.5);
+         out.is_valid      = (out.expected_r >= min_r);
          return out.is_valid;
       }
 
@@ -5498,6 +6008,9 @@ public:
       if(atr <= 0.0)
          return false;
 
+      const double min_r      = MathMax(1.8, profile.min_expected_r);
+      const double spread_pts = (ask > bid && spec.point > 0.0) ? ((ask - bid) / spec.point) : 0.0;
+
       // Find most recent confirmed swing high and swing low (2-bar fractal, starting from bar 3)
       double last_swing_high = 0.0;
       double prev_swing_high = 0.0;
@@ -5558,7 +6071,10 @@ public:
          if(risk <= spec.point)
             return false;
 
-         const double tp = NormalizeDouble(entry + MathMax(2.0 * risk, profile.default_tp_atr_mult * atr), spec.digits);
+         const double tp_dist = MathMax(min_r * risk, profile.default_tp_atr_mult * atr);
+         if(spread_pts > 0.0 && (tp_dist / spec.point) < 3.0 * spread_pts)
+            return false;
+         const double tp = NormalizeDouble(entry + tp_dist, spec.digits);
 
          out.direction     = DIR_BUY;
          out.strategy_name = "STRUCTURE_SMC";
@@ -5573,7 +6089,7 @@ public:
                                           has_bull_fvg ? "FVG" : "");
          out.invalidation  = StringFormat("Close below %.5f (swing/sweep low)", sl);
          out.bar_time      = m_rates[1].time;
-         out.is_valid      = (out.expected_r >= 1.5);
+         out.is_valid      = (out.expected_r >= min_r);
          return out.is_valid;
       }
 
@@ -5595,7 +6111,10 @@ public:
          if(risk <= spec.point)
             return false;
 
-         const double tp = NormalizeDouble(entry - MathMax(2.0 * risk, profile.default_tp_atr_mult * atr), spec.digits);
+         const double tp_dist = MathMax(min_r * risk, profile.default_tp_atr_mult * atr);
+         if(spread_pts > 0.0 && (tp_dist / spec.point) < 3.0 * spread_pts)
+            return false;
+         const double tp = NormalizeDouble(entry - tp_dist, spec.digits);
 
          out.direction     = DIR_SELL;
          out.strategy_name = "STRUCTURE_SMC";
@@ -5610,7 +6129,7 @@ public:
                                           has_bear_fvg ? "FVG" : "");
          out.invalidation  = StringFormat("Close above %.5f (swing/sweep high)", sl);
          out.bar_time      = m_rates[1].time;
-         out.is_valid      = (out.expected_r >= 1.5);
+         out.is_valid      = (out.expected_r >= min_r);
          return out.is_valid;
       }
 
@@ -5644,14 +6163,31 @@ private:
    MTFContext             m_last_mtf;
    bool                   m_initialized;
 
-   void ConsiderCandidate(const StrategyCandidate &cand,
+   void ConsiderCandidate(StrategyCandidate &cand,
+                          const double weight,
+                          const SymbolSpecInfo &spec,
+                          const AssetProfileConfig &profile,
+                          const double spread_points,
                           StrategyCandidate &best_buy,
                           StrategyCandidate &best_sell,
                           int &buy_count,
                           int &sell_count)
    {
-      if(!cand.is_valid || cand.direction == DIR_NONE)
+      if(!cand.is_valid || cand.direction == DIR_NONE || weight <= 0.0)
          return;
+
+      const double min_r = MathMax(1.8, profile.min_expected_r);
+      if(cand.expected_r < min_r)
+         return;
+
+      if(spread_points > 0.0 && spec.point > 0.0)
+      {
+         const double tp_dist_points = MathAbs(cand.take_profit - cand.entry_price) / spec.point;
+         if(tp_dist_points < 3.0 * spread_points)
+            return;
+      }
+
+      cand.score = MathMax(0.0, MathMin(100.0, cand.score * weight));
 
       if(cand.direction == DIR_BUY)
       {
@@ -5759,20 +6295,29 @@ public:
       }
 
       StrategyCandidate c_trend, c_mr, c_brk, c_str;
-      m_trend.Evaluate(spec, profile, m_last_regime, m_last_mtf, bid, ask, c_trend);
-      m_mean_rev.Evaluate(spec, profile, m_last_regime, m_last_mtf, bid, ask, c_mr);
-      m_breakout.Evaluate(spec, profile, m_last_regime, m_last_mtf, bid, ask, c_brk);
-      m_structure.Evaluate(spec, profile, m_last_regime, m_last_mtf, bid, ask, c_str);
+      c_trend.Reset();
+      c_mr.Reset();
+      c_brk.Reset();
+      c_str.Reset();
+
+      if(profile.weight_trend > 0.0)
+         m_trend.Evaluate(spec, profile, m_last_regime, m_last_mtf, bid, ask, c_trend);
+      if(profile.weight_mr > 0.0)
+         m_mean_rev.Evaluate(spec, profile, m_last_regime, m_last_mtf, bid, ask, c_mr);
+      if(profile.weight_breakout > 0.0)
+         m_breakout.Evaluate(spec, profile, m_last_regime, m_last_mtf, bid, ask, c_brk);
+      if(profile.weight_structure > 0.0)
+         m_structure.Evaluate(spec, profile, m_last_regime, m_last_mtf, bid, ask, c_str);
 
       StrategyCandidate best_buy, best_sell;
       best_buy.Reset();
       best_sell.Reset();
       int buy_count = 0, sell_count = 0;
 
-      ConsiderCandidate(c_trend, best_buy, best_sell, buy_count, sell_count);
-      ConsiderCandidate(c_mr,    best_buy, best_sell, buy_count, sell_count);
-      ConsiderCandidate(c_brk,   best_buy, best_sell, buy_count, sell_count);
-      ConsiderCandidate(c_str,   best_buy, best_sell, buy_count, sell_count);
+      ConsiderCandidate(c_trend, profile.weight_trend,     spec, profile, spread_points, best_buy, best_sell, buy_count, sell_count);
+      ConsiderCandidate(c_mr,    profile.weight_mr,        spec, profile, spread_points, best_buy, best_sell, buy_count, sell_count);
+      ConsiderCandidate(c_brk,   profile.weight_breakout,  spec, profile, spread_points, best_buy, best_sell, buy_count, sell_count);
+      ConsiderCandidate(c_str,   profile.weight_structure, spec, profile, spread_points, best_buy, best_sell, buy_count, sell_count);
 
       if(buy_count == 0 && sell_count == 0)
       {
@@ -10818,11 +11363,16 @@ input group "=== 1. Core & Instance Mode ==="
 input long              InpMagicNumber          = OB_DEFAULT_MAGIC_NUMBER; // Magic Number (Unique per Symbol+Account)
 input ENUM_TRADING_MODE InpTradingMode          = MODE_SCAN_ONLY;          // Trading Mode (Default: SCAN_ONLY)
 input bool              InpAllowNewEntries      = false;                   // Allow New Entries (Default: false)
+input ENUM_TARGET_ASSET InpTargetAsset          = ASSET_PICK_AUTO;         // Target Asset Profile (Auto or Override)
 input ENUM_TIMEFRAMES   InpRegimeTF             = PERIOD_H1;               // Regime Timeframe
 input ENUM_TIMEFRAMES   InpEntryTF              = PERIOD_M5;               // Entry & AI Feature Timeframe
 
 input group "=== 2. Local AI / ONNX ==="
 input bool              InpONNXRequired         = true;                    // Require Valid Local ONNX Model
+input ENUM_TRAIN_PERIOD InpTrainPeriod          = TRAIN_PERIOD_90D;        // Training Lookback Period
+input int               InpTrainCustomM5Bars    = 20000;                   // Custom Training M5 Bars (if CUSTOM)
+input string            InpPythonPath           = "python";                // Python Executable Path (Auto-Train)
+input string            InpTrainScriptPath      = "E:\\AntigravityEA\\OmniBrain\\Training\\train_watcher.py"; // Trainer Script Path
 
 input group "=== 3. Optional Recovery (OFF by Default) ==="
 input bool              InpUseGrid              = false;                   // Enable ATR Grid (1.0x Strict, No Martingale)
@@ -10835,7 +11385,9 @@ input double            InpRiskPerTradePct      = 0.50;                    // Ri
 input double            InpMaxDailyDDPct        = 3.00;                    // Max Daily Equity Drawdown (%)
 input double            InpMaxTotalDDPct        = 8.00;                    // Max Total Peak-to-Trough Drawdown (%)
 input double            InpMaxBasketDDPct       = 4.00;                    // Max Basket Drawdown (%)
-input double            InpMaxSpreadPoints      = 50.0;                    // Max Allowed Spread (Points)
+input ENUM_SPREAD_MODE  InpSpreadMode           = SPREAD_MODE_AUTO_HIST;   // Max Spread Mode (Auto Historical vs Manual)
+input double            InpMaxSpreadPoints      = 50.0;                    // Max Allowed Spread (Points, if Manual)
+input ENUM_SPREAD_MODE  InpDeviationMode        = SPREAD_MODE_AUTO_HIST;   // Max Deviation Mode (Auto Historical vs Manual)
 
 input group "=== 5. Safety, Execution & UI ==="
 input int               InpMaxQuoteAgeSec       = 15;                      // Max Quote Age (Seconds)
@@ -10878,6 +11430,57 @@ OrderResultInfo     g_last_order;
 datetime            g_last_traded_bar_time = 0;
 datetime            g_last_grid_bar_time   = 0;
 double              g_prev_close_ref       = 0.0;
+int                 g_active_deviation_pts = 20;
+
+//+------------------------------------------------------------------+
+//| Helper: Map Training Lookback Preset to (M5, H1) Bar Counts      |
+//+------------------------------------------------------------------+
+void ResolveTrainingBars(const ENUM_TRAIN_PERIOD period,
+                         const int custom_m5_bars,
+                         int &out_m5_bars,
+                         int &out_h1_bars)
+{
+   switch(period)
+   {
+      case TRAIN_PERIOD_30D:
+         out_m5_bars = 8640;
+         out_h1_bars = 720;
+         break;
+      case TRAIN_PERIOD_90D:
+         out_m5_bars = 25920;
+         out_h1_bars = 2160;
+         break;
+      case TRAIN_PERIOD_180D:
+         out_m5_bars = 51840;
+         out_h1_bars = 4320;
+         break;
+      case TRAIN_PERIOD_365D:
+         out_m5_bars = 105120;
+         out_h1_bars = 8760;
+         break;
+      case TRAIN_PERIOD_CUSTOM:
+      default:
+         out_m5_bars = MathMax(500, custom_m5_bars);
+         out_h1_bars = MathMax(100, out_m5_bars / 12);
+         break;
+   }
+}
+
+//+------------------------------------------------------------------+
+//| Helper: Resolve Effective Execution Deviation Points             |
+//+------------------------------------------------------------------+
+int ResolveEffectiveDeviationPoints(const AssetProfileConfig &profile)
+{
+   if(InpDeviationMode == SPREAD_MODE_AUTO_HIST)
+   {
+      const double auto_dev = (profile.recommended_deviation_points > 0.0)
+                              ? profile.recommended_deviation_points
+                              : profile.max_slippage_points;
+      if(auto_dev > 0.0)
+         return (int)MathMax(1.0, MathRound(auto_dev));
+   }
+   return MathMax(1, InpSlippagePoints);
+}
 
 //+------------------------------------------------------------------+
 //| Helper: Build Validated Raw Config from Inputs                   |
@@ -11074,9 +11677,15 @@ void RunCycle(const bool force_eval)
 
    g_spec.Refresh();
    const SystemInputConfig cfg = g_system.GetConfig();
-   g_profile.BuildProfile(g_spec, cfg.max_spread_points);
+   g_profile.BuildProfile(g_spec, cfg.max_spread_points, InpTargetAsset, InpSpreadMode, (double)InpSlippagePoints);
    const SymbolSpecInfo     spec    = g_spec.GetSpec();
    const AssetProfileConfig profile = g_profile.GetProfile();
+   const int eff_dev = ResolveEffectiveDeviationPoints(profile);
+   if(eff_dev != g_active_deviation_pts)
+   {
+      g_active_deviation_pts = eff_dev;
+      g_exec.Init(cfg.magic_number, InpExecutionRetries, g_active_deviation_pts);
+   }
 
    if(!spec.is_valid)
       g_system.TriggerSafeMode(SAFE_MISSING_SPEC, "Invalid SymbolSpec");
@@ -11269,23 +11878,27 @@ int OnInit()
       g_system.TriggerSafeMode(SAFE_MISSING_SPEC, "Failed to read MT5 SymbolSpec");
       g_logger.Error("CORE", "SPEC_FAIL", "SymbolSpec refresh failed");
    }
-   g_profile.BuildProfile(g_spec, cfg.max_spread_points);
+   g_profile.BuildProfile(g_spec, cfg.max_spread_points, InpTargetAsset, InpSpreadMode, (double)InpSlippagePoints);
+   const AssetProfileConfig init_profile = g_profile.GetProfile();
+   g_active_deviation_pts = ResolveEffectiveDeviationPoints(init_profile);
 
    g_state.Init(_Symbol, cfg.magic_number);
    g_risk.Init(cfg);
-   g_exec.Init(cfg.magic_number, InpExecutionRetries, InpSlippagePoints);
+   g_exec.Init(cfg.magic_number, InpExecutionRetries, g_active_deviation_pts);
 
    ExitConfig exit_cfg;
    exit_cfg.Reset();
    g_exit.Configure(exit_cfg);
 
-   g_recovery.Init(cfg, g_profile.GetProfile());
+   g_recovery.Init(cfg, init_profile);
 
    if(!g_ai.Init(InpEntryTF, cfg.onnx_required))
    {
       g_logger.Warn("AI", "ONNX_UNAVAILABLE", g_ai.GetStatusInfo().last_error);
    }
-   g_trainer.Configure(20000, 2500, 6, 120);
+   int train_m5_bars = 25920, train_h1_bars = 2160;
+   ResolveTrainingBars(InpTrainPeriod, InpTrainCustomM5Bars, train_m5_bars, train_h1_bars);
+   g_trainer.Configure(train_m5_bars, train_h1_bars, 6, 180, InpPythonPath, InpTrainScriptPath);
 
    if(!g_signal.Init(InpRegimeTF, InpEntryTF, 2))
    {
@@ -11293,6 +11906,9 @@ int OnInit()
    }
 
    SyncServerState();
+
+   if(!(MQLInfoInteger(MQL_TESTER) && !MQLInfoInteger(MQL_VISUAL_MODE)))
+      ChartSetInteger(0, CHART_SHOW_GRID, false);
 
    if(InpShowDashboard)
       g_dashboard.Init(ChartID(), cfg.magic_number);

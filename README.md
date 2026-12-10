@@ -61,8 +61,11 @@ OmniBrain_MAAT/
 5. หากต้องการคอมไพล์ใหม่: กด **F4** เปิด MetaEditor → เปิด `OmniBrain_MAAT.mq5` → กด **F7 (Compile)**
 
 ### ฟีเจอร์เด่นด้านการใช้งานและประสิทธิภาพ
-- **Dashboard ย่อ/ขยายได้ทีละส่วน:** กดปุ่ม `[-]` / `[+]` ที่หัวข้อแต่ละส่วน (`MARKET`, `AI / ONNX`, `SIGNAL`, `POSITION / BASKET`, `RECOVERY`, `RISK & DRAWDOWN GATE`, `CONTROLS`) เพื่อประหยัดพื้นที่บนกราฟ
-- **ปรับค่าอัตโนมัติตามสินทรัพย์ (Adaptive Asset Profile):** รองรับ `BTC`/Crypto (2/1/0-digit), `XAU`/Metals, `US30`/`NAS100`/`SPX500`/Indices, `Energy` และ `FX` โดยปรับสเกลจุด, ATR, Spread และ **Auto-Adaptive Trailing Start / Trailing Stop** ให้อัตโนมัติ
+- **Asset Picker & Research-Backed Multi-Strategy Weights:** เลือกโปรไฟล์สินทรัพย์อัตโนมัติหรือระบุเอง (`InpTargetAsset`: `BTC`, `XAU`, `XAG`, `US30`, `USOIL`) พร้อมปรับน้ำหนักกลยุทธ์ (`Trend`, `MeanReversion`, `Breakout`, `Structure`), `min_expected_r` และระยะ TP ขั้นต่ำ `>= 3.0 * spread`
+- **Auto Historical Spread & Deviation:** คำนวณค่าเฉลี่ย Spread ย้อนหลังอัตโนมัติผ่าน `InpSpreadMode` และ `InpDeviationMode` (`SPREAD_MODE_AUTO_HIST` / `SPREAD_MODE_MANUAL`) เพื่อปรับ `MaxSpreadPoints` และ Execution Deviation ให้เหมาะกับโบรกเกอร์และช่วงเวลาจริง
+- **Training Period, Auto-Python Launch & `\MQL5\Models\` Auto-Copy:** เลือกระยะข้อมูลเทรนได้ (`InpTrainPeriod`: `30D`/`90D`/`180D`/`365D`/`CUSTOM`), กด `TRAIN MODEL` แล้วเปิด Python เทรนอัตโนมัติเมื่ออนุญาต DLL (`InpPythonPath` / `InpTrainScriptPath`), และคัดลอกโมเดลไปยัง `Models/`, `Common\Files\Models\`, `MQL5\Models\` และ `MQL5\Files\Models\` ให้อัตโนมัติ
+- **Dashboard ย่อ/ขยายได้ทีละส่วน & ปิด Grid กราฟอัตโนมัติ:** กดปุ่ม `[-]` / `[+]` ที่หัวข้อแต่ละส่วน (`MARKET`, `AI / ONNX`, `SIGNAL`, `POSITION / BASKET`, `RECOVERY`, `RISK & DRAWDOWN GATE`, `CONTROLS`) และปิด `CHART_SHOW_GRID` อัตโนมัติเมื่อเริ่มต้น EA
+- **ปรับค่าอัตโนมัติตามสินทรัพย์ (Adaptive Asset Profile):** รองรับ `BTC`/Crypto (2/1/0-digit), `XAU`/`XAG`/Metals, `US30`/`NAS100`/`SPX500`/Indices, `USOIL`/Energy และ `FX` โดยปรับสเกลจุด, ATR, Spread และ **Auto-Adaptive Trailing Start / Trailing Stop** ให้อัตโนมัติ
 - **เพิ่มความเร็ว Backtest:** แคชผลคำนวณระดับ Closed-Bar, ลดงาน UI/Timer/Log ใน Strategy Tester และลดการเรียก API ซ้ำต่อ tick โดยคง Logic การเทรดและการคุมความเสี่ยงเดิม 100%
 
 ### ค่าแนะนำสำหรับทดสอบใน Strategy Tester (`XAUUSDm` / ทองคำ 3 ทศนิยม)
@@ -120,3 +123,4 @@ python Training\train_onnx.py --symbol XAUUSDm --point 0.001 --bars 20000
 | **v1.1.0** (2026-12-10) | รวมระบบเป็น `OmniBrain_MAAT.mq5` ไฟล์เดียว (`Training/bundle_mq5.py`), เพิ่มปุ่ม `TRAIN MODEL` + `train_watcher.py` + Hot-Reload ONNX และปรับปรุงความเร็ว Backtest โดยคง Logic เดิม 100% |
 | **v1.2.0** (2026-12-10) | ปรับ Dashboard ให้ย่อ/ขยายได้ทีละส่วน, แก้ป้ายสถานะการเทรนให้ชัดเจน, เพิ่ม Auto-Adaptive Trailing Start/Stop ใน `Exit.mqh` และขยาย Asset Profile สำหรับ `BTC`, `XAU`, `US30`, `Energy` และ `FX` |
 | **v1.3.0** (2026-12-10) | รองรับโมเดล ONNX แยกตามสัญลักษณ์ (`ob_maat_*_<SYMBOL>_v1.onnx` พร้อม fallback เป็น `*_v1.onnx`), อัปเกรดเวอร์ชัน EA เป็น `v1.3.0` (`#property version "1.30"`), เพิ่ม Version History ใน MQL5 header และระบบ Auto-Backup ลง `Backups/` ใน `bundle_mq5.py` |
+| **v1.4.0** (2026-12-10) | เพิ่ม Asset Picker (`InpTargetAsset`), Strategy Weights & Worthwhile R:R gates, Auto Historical Spread & Deviation (`InpSpreadMode`/`InpDeviationMode`), `InpTrainPeriod`, Auto-Python Launch (`ShellExecuteW`), Auto-Copy ไปยัง `\MQL5\Models\` และปิด Chart Grid อัตโนมัติ |

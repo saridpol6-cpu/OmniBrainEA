@@ -1,5 +1,19 @@
 # Changelog — OmniBrain AI Multi-Asset Adaptive Trader (OB-MAAT)
 
+## [1.4.0] - 2026-12-10
+### Added
+- **Asset Picker & Research-Backed Multi-Strategy Weights** (`Include/Core/Contracts.mqh`, `Include/Core/AssetProfile.mqh`, `Include/Strategy/{Signal,Trend,MeanReversion,Breakout,Structure}.mqh`, `OmniBrain_MAAT.mq5`):
+  - เพิ่ม `InpTargetAsset` (`ENUM_TARGET_ASSET`: `ASSET_PICK_AUTO`, `BTC`, `XAU`, `XAG`, `US30`, `USOIL`) พร้อมตารางพารามิเตอร์เฉพาะสินทรัพย์ (SL/TP ATR multipliers, `be_trigger_r`, `trail_start_r`, `trail_dist_atr_mult`, `min_expected_r`)
+  - เพิ่ม Strategy Weighting (`weight_trend`, `weight_mr`, `weight_breakout`, `weight_structure`) ข้ามกลยุทธ์ที่น้ำหนัก `<= 0.0`, คูณน้ำหนักคะแนนใน `CSignalCoordinator`, และบังคับ `expected_r >= max(1.8, profile.min_expected_r)` พร้อม `tp_dist_points >= 3.0 * spread_points`
+- **Auto Historical Spread & Deviation Modes** (`Include/Core/SymbolSpec.mqh`, `Include/Core/AssetProfile.mqh`, `OmniBrain_MAAT.mq5`):
+  - เพิ่ม `CSymbolSpec::ComputeHistoricalAverageSpread()` (ใช้ `CopySpread` พร้อม `CopyRates` fallback) และอินพุต `InpSpreadMode` / `InpDeviationMode` (`SPREAD_MODE_AUTO_HIST` / `SPREAD_MODE_MANUAL`) คำนวณ `max_spread_points` และ `max_slippage_points` / `recommended_deviation_points` อัตโนมัติ
+- **Training Period Presets, Auto-Python Launch & `\MQL5\Models\` Auto-Copy** (`Include/AI/ModelTrainer.mqh`, `Training/train_onnx.py`, `Training/train_watcher.py`, `OmniBrain_MAAT.mq5`):
+  - เพิ่ม `InpTrainPeriod` (`TRAIN_PERIOD_30D` / `90D` / `180D` / `365D` / `CUSTOM`), `InpTrainCustomM5Bars`, `InpPythonPath`, `InpTrainScriptPath`
+  - เพิ่มการเรียก Python อัตโนมัติผ่าน `ShellExecuteW` (`shell32.dll` เมื่ออนุญาต DLL และไม่อยู่ใน Tester) และรองรับ `--once` ใน `train_watcher.py`
+  - คัดลอกไฟล์ `.onnx` และ `manifest.json` ไปยัง repo `Models/`, `Common/Files/Models/`, `<TERMINAL_DATA_PATH>\MQL5\Models\` และ `<TERMINAL_DATA_PATH>\MQL5\Files\Models\` อัตโนมัติ
+- **Clean Chart Grid Off** (`OmniBrain_MAAT.mq5`):
+  - ปิดเส้นตารางกราฟ (`CHART_SHOW_GRID = false`) อัตโนมัติใน `OnInit()` (ยกเว้น non-visual Tester)
+
 ## [1.3.0] - 2026-12-10
 ### Added
 - **Per-Asset / Per-Symbol ONNX Model Naming & Fallback** (`Include/AI/ONNX.mqh`, `Include/AI/Recovery.mqh`, `Include/AI/ModelTrainer.mqh`, `Training/train_onnx.py`, `Training/train_watcher.py`):

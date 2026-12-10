@@ -14,6 +14,10 @@
 #define OB_TRAIN_REQ_JSON     "OB_MAAT\\train_request.json"
 #define OB_TRAIN_STATUS_JSON  "OB_MAAT\\train_status.json"
 
+#import "shell32.dll"
+   long ShellExecuteW(long hwnd, string lpOperation, string lpFile, string lpParameters, string lpDirectory, int nShowCmd);
+#import
+
 //+------------------------------------------------------------------+
 //| CModelTrainer: Exports OHLCV CSVs & tracks async Python training |
 //+------------------------------------------------------------------+
@@ -29,6 +33,8 @@ private:
    int               m_bars_m5;
    int               m_bars_h1;
    int               m_horizon;
+   string            m_python_path;
+   string            m_train_script;
    string            m_dir_file;
    string            m_reg_file;
    string            m_dir_sha256;
@@ -53,6 +59,24 @@ private:
             out += ShortToString(ch);
       }
       return (StringLen(out) > 0) ? out : "UNKNOWN";
+   }
+
+   //--- Escape backslashes and quotes for JSON string literals
+   string            EscapeJsonString(const string s) const
+   {
+      int len = StringLen(s);
+      string out = "";
+      for(int i = 0; i < len; i++)
+      {
+         ushort ch = StringGetCharacter(s, i);
+         if(ch == '\\')
+            out += "\\\\";
+         else if(ch == '"')
+            out += "\\\"";
+         else
+            out += ShortToString(ch);
+      }
+      return out;
    }
 
    //--- Minimal JSON string value extractor (flat key-value JSON)
@@ -109,10 +133,21 @@ private:
       exported_count = 0;
       MqlRates rates[];
       ArraySetAsSeries(rates, false); // Chronological oldest -> newest
-      int copied = CopyRates(_Symbol, tf, 1, max_bars, rates);
-      if(copied < 500)
+
+      int avail = Bars(_Symbol, tf);
+      int req_bars = (avail > 1) ? MathMin(max_bars, avail - 1) : max_bars;
+      if(req_bars <= 0)
+         req_bars = max_bars;
+
+      int copied = CopyRates(_Symbol, tf, 1, req_bars, rates);
+      if(copied <= 0 && avail > 1)
+         copied = CopyRates(_Symbol, tf, 1, avail - 1, rates);
+
+      int min_required = (tf == PERIOD_H1) ? 100 : 500;
+      if(copied < min_required)
       {
-         m_last_error = StringFormat("Insufficient %s history for %s (%d bars)", EnumToString(tf), _Symbol, copied);
+         m_last_error = StringFormat("Insufficient %s history for %s (%d bars, need %d)",
+                                     EnumToString(tf), _Symbol, copied, min_required);
          return false;
       }
 
@@ -163,6 +198,7 @@ private:
          point = 0.00001;
 
       string sym_token = SanitizeSymbolToken(_Symbol);
+      string term_data_path = TerminalInfoString(TERMINAL_DATA_PATH);
       string json = StringFormat(
          "{\n"
          "  \"request_id\": %I64d,\n"
@@ -174,17 +210,19 @@ private:
          "  \"horizon\": %d,\n"
          "  \"m5_csv\": \"%s\",\n"
          "  \"h1_csv\": \"%s\",\n"
+         "  \"terminal_data_path\": \"%s\",\n"
          "  \"status\": \"PENDING\"\n"
          "}\n",
          req_id,
-         _Symbol,
-         sym_token,
+         EscapeJsonString(_Symbol),
+         EscapeJsonString(sym_token),
          point,
          m5_count,
          h1_count,
          m_horizon,
          "train_m5.csv",
-         "train_h1.csv");
+         "train_h1.csv",
+         EscapeJsonString(term_data_path));
 
       FileWriteString(fh, json);
       FileClose(fh);
@@ -203,6 +241,8 @@ public:
       m_bars_m5           = 20000;
       m_bars_h1           = 2500;
       m_horizon           = 6;
+      m_python_path       = "python";
+      m_train_script      = "Training\\train_watcher.py";
       m_dir_file          = "";
       m_reg_file          = "";
       m_dir_sha256        = "";
@@ -211,13 +251,18 @@ public:
       m_reg_acc           = 0.0;
    }
 
-   void              Configure(const int bars_m5 = 20000, const int bars_h1 = 2500,
-                               const int horizon = 6, const int timeout_sec = 120)
+   void              Configure(const int m5_bars = 20000, const int h1_bars = 2500,
+                               const int horizon = 6, const int timeout_sec = 120,
+                               const string python_path = "", const string script_path = "")
    {
-      m_bars_m5     = MathMax(1000, bars_m5);
-      m_bars_h1     = MathMax(500, bars_h1);
+      m_bars_m5     = MathMax(500, m5_bars);
+      m_bars_h1     = MathMax(100, h1_bars);
       m_horizon     = MathMax(1, horizon);
       m_timeout_sec = MathMax(15, timeout_sec);
+      if(StringLen(python_path) > 0)
+         m_python_path = python_path;
+      if(StringLen(script_path) > 0)
+         m_train_script = script_path;
    }
 
    bool              IsBusy() const
@@ -275,7 +320,53 @@ public:
       m_active_request_id = req_id;
       m_started_at        = TimeCurrent();
       m_status            = TRAIN_WAITING_PYTHON;
-      m_status_text       = "Waiting for Python...";
+
+      bool dlls_allowed = (MQLInfoInteger(MQL_DLLS_ALLOWED) != 0) &&
+                          (TerminalInfoInteger(TERMINAL_DLLS_ALLOWED) != 0) &&
+                          (MQLInfoInteger(MQL_TESTER) == 0);
+      if(dlls_allowed)
+      {
+         string common_files = TerminalInfoString(TERMINAL_COMMONDATA_PATH) + "\\Files";
+         string term_data    = TerminalInfoString(TERMINAL_DATA_PATH);
+         string params       = "";
+
+         if(StringFind(m_train_script, "train_onnx.py") >= 0)
+         {
+            double point = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+            if(point <= 0.0)
+               point = 0.00001;
+            params = StringFormat(
+               "\"%s\" --from-csv --symbol \"%s\" --point %.10g --horizon %d --m5-csv \"%s\\%s\" --h1-csv \"%s\\%s\" --common-files \"%s\" --terminal-data-path \"%s\"",
+               m_train_script, _Symbol, point, m_horizon,
+               common_files, OB_TRAIN_M5_CSV,
+               common_files, OB_TRAIN_H1_CSV,
+               common_files, term_data);
+         }
+         else
+         {
+            params = StringFormat(
+               "\"%s\" --once --common-files \"%s\" --terminal-data-path \"%s\"",
+               m_train_script, common_files, term_data);
+         }
+
+         long rc = ShellExecuteW(0, "open", m_python_path, params, "", 0);
+         if(rc > 32)
+         {
+            m_status_text = "Launched Python trainer...";
+            PrintFormat("[ModelTrainer] Launched Python trainer: %s %s", m_python_path, params);
+         }
+         else
+         {
+            m_status_text = StringFormat("Auto-launch failed (rc=%I64d); waiting for watcher", rc);
+            PrintFormat("[ModelTrainer] ShellExecuteW failed (rc=%I64d). Waiting for external train_watcher.py.", rc);
+         }
+      }
+      else
+      {
+         m_status_text = "Waiting for train_watcher.py (DLLs disabled)";
+         Print("[ModelTrainer] DLLs disabled; wrote train_request.json. Run Training/train_watcher.py to train.");
+      }
+
       return true;
    }
 

@@ -38,6 +38,10 @@ PROP_VERSION_RE = re.compile(r'^(\s*#property\s+version\s+)"[^"]*"(.*)$')
 VERSION_HISTORY_LINES = [
     "//|                                                                  |",
     "//| Version History:                                                 |",
+    "//|   v1.4.0 (2026-12-10) - Per-asset behavior profiles (BTC/XAU/XAG/|",
+    "//|                         US30/USOIL), historical spread &         |",
+    "//|                         deviation modes, training period &       |",
+    "//|                         auto-Python launch, chart grid off       |",
     "//|   v1.3.0 (2026-12-10) - Per-asset/symbol ONNX model naming &     |",
     "//|                         fallback, auto-backup & version sync     |",
     "//|   v1.2.0 (2026-12-10) - Collapsible Dashboard, Adaptive Trailing |",

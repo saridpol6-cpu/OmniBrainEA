@@ -28,14 +28,31 @@ private:
    MTFContext             m_last_mtf;
    bool                   m_initialized;
 
-   void ConsiderCandidate(const StrategyCandidate &cand,
+   void ConsiderCandidate(StrategyCandidate &cand,
+                          const double weight,
+                          const SymbolSpecInfo &spec,
+                          const AssetProfileConfig &profile,
+                          const double spread_points,
                           StrategyCandidate &best_buy,
                           StrategyCandidate &best_sell,
                           int &buy_count,
                           int &sell_count)
    {
-      if(!cand.is_valid || cand.direction == DIR_NONE)
+      if(!cand.is_valid || cand.direction == DIR_NONE || weight <= 0.0)
          return;
+
+      const double min_r = MathMax(1.8, profile.min_expected_r);
+      if(cand.expected_r < min_r)
+         return;
+
+      if(spread_points > 0.0 && spec.point > 0.0)
+      {
+         const double tp_dist_points = MathAbs(cand.take_profit - cand.entry_price) / spec.point;
+         if(tp_dist_points < 3.0 * spread_points)
+            return;
+      }
+
+      cand.score = MathMax(0.0, MathMin(100.0, cand.score * weight));
 
       if(cand.direction == DIR_BUY)
       {
@@ -143,20 +160,29 @@ public:
       }
 
       StrategyCandidate c_trend, c_mr, c_brk, c_str;
-      m_trend.Evaluate(spec, profile, m_last_regime, m_last_mtf, bid, ask, c_trend);
-      m_mean_rev.Evaluate(spec, profile, m_last_regime, m_last_mtf, bid, ask, c_mr);
-      m_breakout.Evaluate(spec, profile, m_last_regime, m_last_mtf, bid, ask, c_brk);
-      m_structure.Evaluate(spec, profile, m_last_regime, m_last_mtf, bid, ask, c_str);
+      c_trend.Reset();
+      c_mr.Reset();
+      c_brk.Reset();
+      c_str.Reset();
+
+      if(profile.weight_trend > 0.0)
+         m_trend.Evaluate(spec, profile, m_last_regime, m_last_mtf, bid, ask, c_trend);
+      if(profile.weight_mr > 0.0)
+         m_mean_rev.Evaluate(spec, profile, m_last_regime, m_last_mtf, bid, ask, c_mr);
+      if(profile.weight_breakout > 0.0)
+         m_breakout.Evaluate(spec, profile, m_last_regime, m_last_mtf, bid, ask, c_brk);
+      if(profile.weight_structure > 0.0)
+         m_structure.Evaluate(spec, profile, m_last_regime, m_last_mtf, bid, ask, c_str);
 
       StrategyCandidate best_buy, best_sell;
       best_buy.Reset();
       best_sell.Reset();
       int buy_count = 0, sell_count = 0;
 
-      ConsiderCandidate(c_trend, best_buy, best_sell, buy_count, sell_count);
-      ConsiderCandidate(c_mr,    best_buy, best_sell, buy_count, sell_count);
-      ConsiderCandidate(c_brk,   best_buy, best_sell, buy_count, sell_count);
-      ConsiderCandidate(c_str,   best_buy, best_sell, buy_count, sell_count);
+      ConsiderCandidate(c_trend, profile.weight_trend,     spec, profile, spread_points, best_buy, best_sell, buy_count, sell_count);
+      ConsiderCandidate(c_mr,    profile.weight_mr,        spec, profile, spread_points, best_buy, best_sell, buy_count, sell_count);
+      ConsiderCandidate(c_brk,   profile.weight_breakout,  spec, profile, spread_points, best_buy, best_sell, buy_count, sell_count);
+      ConsiderCandidate(c_str,   profile.weight_structure, spec, profile, spread_points, best_buy, best_sell, buy_count, sell_count);
 
       if(buy_count == 0 && sell_count == 0)
       {

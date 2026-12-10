@@ -11,13 +11,23 @@
 class CSymbolSpec
 {
 private:
-   SymbolSpecInfo m_spec;
+   SymbolSpecInfo  m_spec;
+   double          m_hist_avg_spread;
+   datetime        m_hist_spread_bar_time;
+   datetime        m_hist_spread_calc_time;
+   ENUM_TIMEFRAMES m_hist_spread_tf;
+   int             m_hist_spread_lookback;
 
 public:
    CSymbolSpec()
    {
       m_spec.Reset();
-      m_spec.symbol = _Symbol;
+      m_spec.symbol           = _Symbol;
+      m_hist_avg_spread       = 0.0;
+      m_hist_spread_bar_time  = 0;
+      m_hist_spread_calc_time = 0;
+      m_hist_spread_tf        = PERIOD_M5;
+      m_hist_spread_lookback  = 0;
    }
 
    bool Refresh(const bool force = false)
@@ -93,6 +103,78 @@ public:
       if(!SymbolInfoTick(_Symbol, tick) || m_spec.point <= 0.0)
          return 0.0;
       return (tick.ask - tick.bid) / m_spec.point;
+   }
+
+   double ComputeHistoricalAverageSpread(const ENUM_TIMEFRAMES tf = PERIOD_M5, const int lookback_bars = 500)
+   {
+      const int bars = MathMax(1, MathMin(lookback_bars, 2000));
+      const datetime now     = TimeCurrent();
+      const datetime cur_bar = iTime(_Symbol, tf, 0);
+
+      if(m_hist_avg_spread > 0.0 &&
+         m_hist_spread_tf == tf &&
+         m_hist_spread_lookback == bars &&
+         cur_bar > 0 && cur_bar == m_hist_spread_bar_time &&
+         m_hist_spread_calc_time > 0 && now >= m_hist_spread_calc_time && (now - m_hist_spread_calc_time) < 60)
+      {
+         return m_hist_avg_spread;
+      }
+
+      double sum = 0.0;
+      int valid_cnt = 0;
+
+      int spreads[];
+      const int copied = CopySpread(_Symbol, tf, 0, bars, spreads);
+      if(copied > 0)
+      {
+         for(int i = 0; i < copied; i++)
+         {
+            if(spreads[i] > 0)
+            {
+               sum += (double)spreads[i];
+               valid_cnt++;
+            }
+         }
+      }
+
+      if(valid_cnt == 0)
+      {
+         MqlRates rates[];
+         const int r_copied = CopyRates(_Symbol, tf, 0, bars, rates);
+         if(r_copied > 0)
+         {
+            for(int i = 0; i < r_copied; i++)
+            {
+               if(rates[i].spread > 0)
+               {
+                  sum += (double)rates[i].spread;
+                  valid_cnt++;
+               }
+            }
+         }
+      }
+
+      if(valid_cnt > 0)
+      {
+         m_hist_avg_spread       = sum / (double)valid_cnt;
+         m_hist_spread_bar_time  = cur_bar;
+         m_hist_spread_calc_time = now;
+         m_hist_spread_tf        = tf;
+         m_hist_spread_lookback  = bars;
+      }
+      else
+      {
+         const double cur_spread = GetSpreadPoints();
+         if(cur_spread > 0.0)
+            m_hist_avg_spread = cur_spread;
+      }
+
+      return m_hist_avg_spread;
+   }
+
+   double GetHistoricalAvgSpread() const
+   {
+      return m_hist_avg_spread;
    }
 
    int GetQuoteAgeSeconds() const

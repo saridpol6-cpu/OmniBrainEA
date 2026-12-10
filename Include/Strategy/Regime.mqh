@@ -110,6 +110,11 @@ private:
    int              m_pending_count;
    datetime         m_last_bar_time;
 
+   datetime         m_cached_bar_time;
+   bool             m_cache_valid;
+   double           m_cached_atr_price;
+   RegimeSnapshot   m_cached_base;
+
    void ReleaseHandles()
    {
       if(m_adx_handle != INVALID_HANDLE)      { IndicatorRelease(m_adx_handle);      m_adx_handle = INVALID_HANDLE; }
@@ -131,6 +136,10 @@ public:
       m_pending_regime       = REGIME_UNKNOWN;
       m_pending_count        = 0;
       m_last_bar_time        = 0;
+      m_cached_bar_time      = 0;
+      m_cache_valid          = false;
+      m_cached_atr_price     = 0.0;
+      m_cached_base.Reset();
    }
 
    ~CRegimeEngine()
@@ -166,6 +175,10 @@ public:
       m_pending_regime   = REGIME_UNKNOWN;
       m_pending_count    = 0;
       m_last_bar_time    = 0;
+      m_cached_bar_time  = 0;
+      m_cache_valid      = false;
+      m_cached_atr_price = 0.0;
+      m_cached_base.Reset();
    }
 
    bool Evaluate(const SymbolSpecInfo &spec,
@@ -193,101 +206,120 @@ public:
          return false;
       }
 
-      const int bars_needed = 40;
-      if(bars_needed > OB_MAX_INDICATOR_BARS)
-         return false;
-
-      if(Bars(_Symbol, m_tf) < bars_needed ||
-         BarsCalculated(m_adx_handle) < bars_needed ||
-         BarsCalculated(m_ema_fast_handle) < bars_needed ||
-         BarsCalculated(m_ema_slow_handle) < bars_needed ||
-         BarsCalculated(m_atr_handle) < bars_needed)
+      const datetime cur_bar = iTime(_Symbol, m_tf, 0);
+      if(m_cache_valid && cur_bar > 0 && cur_bar == m_cached_bar_time)
       {
-         return false;
+         out               = m_cached_base;
+         out.spread_points = current_spread_points;
+         if(m_cached_atr_price > 0.0)
+            out.spread_atr_ratio = current_spread_points / MathMax(1.0, out.atr_points);
       }
-
-      MqlRates rates[];
-      double adx_main[], adx_plus[], adx_minus[];
-      double ema_fast[], ema_slow[], atr_buf[];
-
-      ArraySetAsSeries(rates, true);
-      ArraySetAsSeries(adx_main, true);
-      ArraySetAsSeries(adx_plus, true);
-      ArraySetAsSeries(adx_minus, true);
-      ArraySetAsSeries(ema_fast, true);
-      ArraySetAsSeries(ema_slow, true);
-      ArraySetAsSeries(atr_buf, true);
-
-      if(CopyRates(_Symbol, m_tf, 0, bars_needed, rates) < bars_needed)
-         return false;
-      if(CopyBuffer(m_adx_handle, 0, 0, 10, adx_main) < 10)
-         return false;
-      if(CopyBuffer(m_adx_handle, 1, 0, 10, adx_plus) < 10)
-         return false;
-      if(CopyBuffer(m_adx_handle, 2, 0, 10, adx_minus) < 10)
-         return false;
-      if(CopyBuffer(m_ema_fast_handle, 0, 0, 10, ema_fast) < 10)
-         return false;
-      if(CopyBuffer(m_ema_slow_handle, 0, 0, 10, ema_slow) < 10)
-         return false;
-      if(CopyBuffer(m_atr_handle, 0, 0, 10, atr_buf) < 10)
-         return false;
-
-      // Use last closed bar [1] for stability
-      out.data_ready = true;
-      out.bar_time   = rates[1].time;
-      out.adx_value  = adx_main[1];
-      out.plus_di    = adx_plus[1];
-      out.minus_di   = adx_minus[1];
-      out.ema_fast   = ema_fast[1];
-      out.ema_slow   = ema_slow[1];
-
-      const double atr_price = atr_buf[1];
-      out.atr_points = atr_price / spec.point;
-
-      if(atr_price > 0.0)
-      {
-         out.ema_slope_atr    = (ema_fast[1] - ema_fast[4]) / (3.0 * atr_price);
-         out.spread_atr_ratio = current_spread_points / MathMax(1.0, out.atr_points);
-         out.gap_atr_ratio    = MathAbs(rates[1].open - rates[2].close) / atr_price;
-      }
-
-      // Realized volatility (20-bar std dev of close-to-close changes in points)
-      double diffs[20];
-      double sum_diff = 0.0;
-      for(int i = 1; i <= 20; i++)
-      {
-         diffs[i - 1] = (rates[i].close - rates[i + 1].close) / spec.point;
-         sum_diff += diffs[i - 1];
-      }
-      const double mean_diff = sum_diff / 20.0;
-      double var_sum = 0.0;
-      for(int i = 0; i < 20; i++)
-      {
-         const double d = diffs[i] - mean_diff;
-         var_sum += d * d;
-      }
-      out.realized_vol_points = MathSqrt(var_sum / 20.0);
-      if(out.realized_vol_points > 0.0)
-         out.atr_rv_ratio = out.atr_points / out.realized_vol_points;
       else
-         out.atr_rv_ratio = 1.0;
+      {
+         const int bars_needed = 40;
+         if(bars_needed > OB_MAX_INDICATOR_BARS)
+            return false;
 
-      // Range compression/expansion: recent 5 closed bars vs prior 20 closed bars
-      double recent_range = 0.0;
-      for(int i = 1; i <= 5; i++)
-         recent_range += (rates[i].high - rates[i].low);
-      recent_range /= 5.0;
+         if(Bars(_Symbol, m_tf) < bars_needed ||
+            BarsCalculated(m_adx_handle) < bars_needed ||
+            BarsCalculated(m_ema_fast_handle) < bars_needed ||
+            BarsCalculated(m_ema_slow_handle) < bars_needed ||
+            BarsCalculated(m_atr_handle) < bars_needed)
+         {
+            return false;
+         }
 
-      double base_range = 0.0;
-      for(int i = 6; i <= 25; i++)
-         base_range += (rates[i].high - rates[i].low);
-      base_range /= 20.0;
+         MqlRates rates[];
+         double adx_main[], adx_plus[], adx_minus[];
+         double ema_fast[], ema_slow[], atr_buf[];
 
-      if(base_range > 0.0)
-         out.range_compression_ratio = recent_range / base_range;
-      else
-         out.range_compression_ratio = 1.0;
+         ArraySetAsSeries(rates, true);
+         ArraySetAsSeries(adx_main, true);
+         ArraySetAsSeries(adx_plus, true);
+         ArraySetAsSeries(adx_minus, true);
+         ArraySetAsSeries(ema_fast, true);
+         ArraySetAsSeries(ema_slow, true);
+         ArraySetAsSeries(atr_buf, true);
+
+         if(CopyRates(_Symbol, m_tf, 0, bars_needed, rates) < bars_needed)
+            return false;
+         if(CopyBuffer(m_adx_handle, 0, 0, 10, adx_main) < 10)
+            return false;
+         if(CopyBuffer(m_adx_handle, 1, 0, 10, adx_plus) < 10)
+            return false;
+         if(CopyBuffer(m_adx_handle, 2, 0, 10, adx_minus) < 10)
+            return false;
+         if(CopyBuffer(m_ema_fast_handle, 0, 0, 10, ema_fast) < 10)
+            return false;
+         if(CopyBuffer(m_ema_slow_handle, 0, 0, 10, ema_slow) < 10)
+            return false;
+         if(CopyBuffer(m_atr_handle, 0, 0, 10, atr_buf) < 10)
+            return false;
+
+         // Use last closed bar [1] for stability
+         out.data_ready = true;
+         out.bar_time   = rates[1].time;
+         out.adx_value  = adx_main[1];
+         out.plus_di    = adx_plus[1];
+         out.minus_di   = adx_minus[1];
+         out.ema_fast   = ema_fast[1];
+         out.ema_slow   = ema_slow[1];
+
+         const double atr_price = atr_buf[1];
+         out.atr_points = atr_price / spec.point;
+
+         if(atr_price > 0.0)
+         {
+            out.ema_slope_atr    = (ema_fast[1] - ema_fast[4]) / (3.0 * atr_price);
+            out.spread_atr_ratio = current_spread_points / MathMax(1.0, out.atr_points);
+            out.gap_atr_ratio    = MathAbs(rates[1].open - rates[2].close) / atr_price;
+         }
+
+         // Realized volatility (20-bar std dev of close-to-close changes in points)
+         double diffs[20];
+         double sum_diff = 0.0;
+         for(int i = 1; i <= 20; i++)
+         {
+            diffs[i - 1] = (rates[i].close - rates[i + 1].close) / spec.point;
+            sum_diff += diffs[i - 1];
+         }
+         const double mean_diff = sum_diff / 20.0;
+         double var_sum = 0.0;
+         for(int i = 0; i < 20; i++)
+         {
+            const double d = diffs[i] - mean_diff;
+            var_sum += d * d;
+         }
+         out.realized_vol_points = MathSqrt(var_sum / 20.0);
+         if(out.realized_vol_points > 0.0)
+            out.atr_rv_ratio = out.atr_points / out.realized_vol_points;
+         else
+            out.atr_rv_ratio = 1.0;
+
+         // Range compression/expansion: recent 5 closed bars vs prior 20 closed bars
+         double recent_range = 0.0;
+         for(int i = 1; i <= 5; i++)
+            recent_range += (rates[i].high - rates[i].low);
+         recent_range /= 5.0;
+
+         double base_range = 0.0;
+         for(int i = 6; i <= 25; i++)
+            base_range += (rates[i].high - rates[i].low);
+         base_range /= 20.0;
+
+         if(base_range > 0.0)
+            out.range_compression_ratio = recent_range / base_range;
+         else
+            out.range_compression_ratio = 1.0;
+
+         if(cur_bar > 0)
+         {
+            m_cached_bar_time  = cur_bar;
+            m_cached_atr_price = atr_price;
+            m_cached_base      = out;
+            m_cache_valid      = true;
+         }
+      }
 
       // Abnormal market checks (ABNORMAL blocks new exposure)
       string ab_reason = "";

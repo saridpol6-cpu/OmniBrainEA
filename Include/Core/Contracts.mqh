@@ -151,7 +151,23 @@ enum ENUM_UI_COMMAND
    UI_CMD_TOGGLE_GRID,
    UI_CMD_TOGGLE_HEDGE,
    UI_CMD_TOGGLE_COLLAPSE,
-   UI_CMD_RESET_DAILY_STATS
+   UI_CMD_RESET_DAILY_STATS,
+   UI_CMD_TRAIN_MODEL,
+   UI_CMD_RELOAD_AI
+};
+
+//+------------------------------------------------------------------+
+//| Local AI Model Training Pipeline Status                          |
+//+------------------------------------------------------------------+
+enum ENUM_TRAIN_STATUS
+{
+   TRAIN_IDLE = 0,
+   TRAIN_EXPORTING,
+   TRAIN_WAITING_PYTHON,
+   TRAIN_TRAINING,
+   TRAIN_READY,
+   TRAIN_ERROR,
+   TRAIN_BLOCKED_TESTER
 };
 
 //+------------------------------------------------------------------+
@@ -563,11 +579,13 @@ struct DashboardSnapshot
    ENUM_DD_BAND          dd_band;
    RiskGateResult        last_risk_gate;
 
-   // 9. Footer
+   // 9. Footer & Training
    OrderResultInfo       last_order;
    datetime              last_event_time;
    string                last_error_text;
    long                  uptime_sec;
+   ENUM_TRAIN_STATUS     train_status;
+   string                train_status_text;
 
    void Reset()
    {
@@ -624,6 +642,8 @@ struct DashboardSnapshot
       last_event_time     = 0;
       last_error_text     = "";
       uptime_sec          = 0;
+      train_status        = TRAIN_IDLE;
+      train_status_text   = "IDLE";
    }
 };
 
@@ -641,6 +661,21 @@ inline string StatusToString(const ENUM_SYSTEM_STATUS st)
       case STATUS_NOT_AVAILABLE: return "NOT AVAILABLE";
       case STATUS_NOT_VALIDATED: return "NOT VALIDATED";
       default:                   return "ERROR";
+   }
+}
+
+inline string TrainStatusToString(const ENUM_TRAIN_STATUS st)
+{
+   switch(st)
+   {
+      case TRAIN_IDLE:           return "IDLE";
+      case TRAIN_EXPORTING:      return "EXPORTING";
+      case TRAIN_WAITING_PYTHON: return "WAITING";
+      case TRAIN_TRAINING:       return "TRAINING";
+      case TRAIN_READY:          return "READY";
+      case TRAIN_ERROR:          return "ERROR";
+      case TRAIN_BLOCKED_TESTER: return "TESTER_N/A";
+      default:                   return "IDLE";
    }
 }
 

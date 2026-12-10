@@ -14,6 +14,11 @@ private:
    ENUM_TIMEFRAMES m_tf;
    int             m_atr_handle;
 
+   datetime        m_cached_bar_time;
+   bool            m_cache_valid;
+   MqlRates        m_rates[];
+   double          m_atr_b[];
+
    void ReleaseHandles()
    {
       if(m_atr_handle != INVALID_HANDLE) { IndicatorRelease(m_atr_handle); m_atr_handle = INVALID_HANDLE; }
@@ -22,8 +27,10 @@ private:
 public:
    CStructureStrategy()
    {
-      m_tf         = PERIOD_M15;
-      m_atr_handle = INVALID_HANDLE;
+      m_tf              = PERIOD_M15;
+      m_atr_handle      = INVALID_HANDLE;
+      m_cached_bar_time = 0;
+      m_cache_valid     = false;
    }
 
    ~CStructureStrategy()
@@ -44,6 +51,8 @@ public:
    void Deinit()
    {
       ReleaseHandles();
+      m_cached_bar_time = 0;
+      m_cache_valid     = false;
    }
 
    bool Evaluate(const SymbolSpecInfo &spec,
@@ -64,18 +73,27 @@ public:
          return false;
 
       const int bars_needed = 50;
-      if(Bars(_Symbol, m_tf) < bars_needed || BarsCalculated(m_atr_handle) < bars_needed)
-         return false;
+      const datetime cur_bar = iTime(_Symbol, m_tf, 0);
+      if(!m_cache_valid || cur_bar <= 0 || cur_bar != m_cached_bar_time)
+      {
+         m_cache_valid = false;
+         if(Bars(_Symbol, m_tf) < bars_needed || BarsCalculated(m_atr_handle) < bars_needed)
+            return false;
 
-      MqlRates rates[];
-      double atr_b[];
-      ArraySetAsSeries(rates, true);
-      ArraySetAsSeries(atr_b, true);
+         ArraySetAsSeries(m_rates, true);
+         ArraySetAsSeries(m_atr_b, true);
 
-      if(CopyRates(_Symbol, m_tf, 0, bars_needed, rates) < bars_needed) return false;
-      if(CopyBuffer(m_atr_handle, 0, 0, 5, atr_b) < 5)                  return false;
+         if(CopyRates(_Symbol, m_tf, 0, bars_needed, m_rates) < bars_needed) return false;
+         if(CopyBuffer(m_atr_handle, 0, 0, 5, m_atr_b) < 5)                  return false;
 
-      const double atr = atr_b[1];
+         if(cur_bar > 0)
+         {
+            m_cached_bar_time = cur_bar;
+            m_cache_valid     = true;
+         }
+      }
+
+      const double atr = m_atr_b[1];
       if(atr <= 0.0)
          return false;
 
@@ -87,18 +105,18 @@ public:
 
       for(int i = 3; i < bars_needed - 2; i++)
       {
-         if(rates[i].high > rates[i - 1].high && rates[i].high > rates[i - 2].high &&
-            rates[i].high > rates[i + 1].high && rates[i].high > rates[i + 2].high)
+         if(m_rates[i].high > m_rates[i - 1].high && m_rates[i].high > m_rates[i - 2].high &&
+            m_rates[i].high > m_rates[i + 1].high && m_rates[i].high > m_rates[i + 2].high)
          {
-            if(last_swing_high == 0.0) last_swing_high = rates[i].high;
-            else if(prev_swing_high == 0.0) prev_swing_high = rates[i].high;
+            if(last_swing_high == 0.0) last_swing_high = m_rates[i].high;
+            else if(prev_swing_high == 0.0) prev_swing_high = m_rates[i].high;
          }
 
-         if(rates[i].low < rates[i - 1].low && rates[i].low < rates[i - 2].low &&
-            rates[i].low < rates[i + 1].low && rates[i].low < rates[i + 2].low)
+         if(m_rates[i].low < m_rates[i - 1].low && m_rates[i].low < m_rates[i - 2].low &&
+            m_rates[i].low < m_rates[i + 1].low && m_rates[i].low < m_rates[i + 2].low)
          {
-            if(last_swing_low == 0.0) last_swing_low = rates[i].low;
-            else if(prev_swing_low == 0.0) prev_swing_low = rates[i].low;
+            if(last_swing_low == 0.0) last_swing_low = m_rates[i].low;
+            else if(prev_swing_low == 0.0) prev_swing_low = m_rates[i].low;
          }
 
          if(prev_swing_high > 0.0 && prev_swing_low > 0.0)
@@ -113,17 +131,17 @@ public:
       bool has_bear_fvg = false;
       for(int i = 1; i <= 3; i++)
       {
-         if(rates[i].low > rates[i + 2].high + 0.1 * atr)
+         if(m_rates[i].low > m_rates[i + 2].high + 0.1 * atr)
             has_bull_fvg = true;
-         if(rates[i].high < rates[i + 2].low - 0.1 * atr)
+         if(m_rates[i].high < m_rates[i + 2].low - 0.1 * atr)
             has_bear_fvg = true;
       }
 
       // Bullish structure events:
       // 1) BOS/CHoCH: close[1] breaks above last_swing_high (and close[2] <= last_swing_high)
-      const bool bull_bos = (rates[1].close > last_swing_high && rates[2].close <= last_swing_high);
+      const bool bull_bos = (m_rates[1].close > last_swing_high && m_rates[2].close <= last_swing_high);
       // 2) Liquidity sweep: wick below last_swing_low, close back above it + bullish close
-      const bool bull_sweep = (rates[1].low < last_swing_low && rates[1].close > last_swing_low && rates[1].close > rates[1].open);
+      const bool bull_sweep = (m_rates[1].low < last_swing_low && m_rates[1].close > last_swing_low && m_rates[1].close > m_rates[1].open);
 
       int bull_events = 0;
       if(bull_bos)     bull_events++;
@@ -133,7 +151,7 @@ public:
       if(bull_events >= 2 && (bull_bos || bull_sweep) && !(mtf.d1.bias == DIR_SELL && mtf.h4.bias == DIR_SELL))
       {
          const double entry = ask;
-         const double sl_ref = bull_sweep ? (rates[1].low - 0.25 * atr) : (last_swing_low - 0.25 * atr);
+         const double sl_ref = bull_sweep ? (m_rates[1].low - 0.25 * atr) : (last_swing_low - 0.25 * atr);
          const double sl     = NormalizeDouble(MathMax(entry - 2.0 * atr, MathMin(entry - 1.0 * atr, sl_ref)), spec.digits);
          const double risk   = entry - sl;
          if(risk <= spec.point)
@@ -153,14 +171,14 @@ public:
                                           bull_sweep ? "LiqSweep " : "",
                                           has_bull_fvg ? "FVG" : "");
          out.invalidation  = StringFormat("Close below %.5f (swing/sweep low)", sl);
-         out.bar_time      = rates[1].time;
+         out.bar_time      = m_rates[1].time;
          out.is_valid      = (out.expected_r >= 1.5);
          return out.is_valid;
       }
 
       // Bearish structure events:
-      const bool bear_bos   = (rates[1].close < last_swing_low && rates[2].close >= last_swing_low);
-      const bool bear_sweep = (rates[1].high > last_swing_high && rates[1].close < last_swing_high && rates[1].close < rates[1].open);
+      const bool bear_bos   = (m_rates[1].close < last_swing_low && m_rates[2].close >= last_swing_low);
+      const bool bear_sweep = (m_rates[1].high > last_swing_high && m_rates[1].close < last_swing_high && m_rates[1].close < m_rates[1].open);
 
       int bear_events = 0;
       if(bear_bos)     bear_events++;
@@ -170,7 +188,7 @@ public:
       if(bear_events >= 2 && (bear_bos || bear_sweep) && !(mtf.d1.bias == DIR_BUY && mtf.h4.bias == DIR_BUY))
       {
          const double entry = bid;
-         const double sl_ref = bear_sweep ? (rates[1].high + 0.25 * atr) : (last_swing_high + 0.25 * atr);
+         const double sl_ref = bear_sweep ? (m_rates[1].high + 0.25 * atr) : (last_swing_high + 0.25 * atr);
          const double sl     = NormalizeDouble(MathMin(entry + 2.0 * atr, MathMax(entry + 1.0 * atr, sl_ref)), spec.digits);
          const double risk   = sl - entry;
          if(risk <= spec.point)
@@ -190,7 +208,7 @@ public:
                                           bear_sweep ? "LiqSweep " : "",
                                           has_bear_fvg ? "FVG" : "");
          out.invalidation  = StringFormat("Close above %.5f (swing/sweep high)", sl);
-         out.bar_time      = rates[1].time;
+         out.bar_time      = m_rates[1].time;
          out.is_valid      = (out.expected_r >= 1.5);
          return out.is_valid;
       }

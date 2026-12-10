@@ -230,6 +230,21 @@ public:
       m_features.Deinit();
    }
 
+   //--- Hot-reload ONNX models (e.g., after local retraining) without dropping feature handles
+   bool                ReloadModels(const string dir_sha256 = "", const string reg_sha256 = "")
+   {
+      m_last_bar_time = 0;
+      bool dir_ok = m_direction.Init("Models/ob_maat_direction_v1.onnx", dir_sha256, "1.0.0", m_onnx_required);
+      bool reg_ok = m_regime.Init("Models/ob_maat_regime_v1.onnx", reg_sha256, "1.0.0", false);
+      bool rec_ok = m_recovery.Init("Models/ob_maat_recovery_v1.onnx", "", "1.0.0", false);
+
+      RefreshStatus();
+      if(m_onnx_required && !dir_ok)
+         return false;
+
+      return (dir_ok || reg_ok || rec_ok || !m_onnx_required);
+   }
+
    // Evaluate on new bar or explicit event; never runs inference every tick
    void                Update(const datetime bar_time,
                               const PositionSummary &pos,

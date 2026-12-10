@@ -7,6 +7,7 @@
 #define __OB_MAAT_EXIT_MQH__
 
 #include "..\Core\Contracts.mqh"
+#include "..\Core\AssetProfile.mqh"
 #include "..\Risk\RiskManager.mqh"
 #include "Position.mqh"
 #include "Execution.mqh"
@@ -22,6 +23,7 @@ struct ExitConfig
    double be_trigger_points;
    double be_offset_points;
    bool   use_trailing;
+   bool   use_adaptive_trailing;
    double trail_start_points;
    double trail_dist_points;
    double trail_step_points;
@@ -39,6 +41,7 @@ struct ExitConfig
       be_trigger_points        = 150.0;
       be_offset_points         = 10.0;
       use_trailing             = true;
+      use_adaptive_trailing    = true;
       trail_start_points       = 250.0;
       trail_dist_points        = 150.0;
       trail_step_points        = 25.0;
@@ -59,6 +62,48 @@ private:
    ExitConfig m_cfg;
    datetime   m_last_trim_time;
 
+   static double NormalizeToTick(const double price, const SymbolSpecInfo &spec)
+   {
+      if(price <= 0.0)
+         return 0.0;
+      if(spec.tick_size > 0.0)
+         return NormalizeDouble(MathRound(price / spec.tick_size) * spec.tick_size, spec.digits);
+      return NormalizeDouble(price, spec.digits);
+   }
+
+   static double ComputeEffectiveATRPoints(const double atr_points, const AssetProfileConfig &profile)
+   {
+      double eff = (atr_points > 0.0) ? atr_points : (profile.validated ? MathMax(profile.min_atr_points, 100.0) : 100.0);
+      if(profile.validated && profile.min_atr_points > 0.0 && profile.max_atr_points > profile.min_atr_points)
+      {
+         if(eff < profile.min_atr_points) eff = profile.min_atr_points;
+         if(eff > profile.max_atr_points) eff = profile.max_atr_points;
+      }
+      return MathMax(eff, 1.0);
+   }
+
+   static double ComputeReferenceRiskPoints(const TrackedPosition &p,
+                                            const SymbolSpecInfo &spec,
+                                            const AssetProfileConfig &profile,
+                                            const double eff_atr_pts)
+   {
+      double risk_pts = 0.0;
+      if(p.sl > 0.0 && spec.point > 0.0)
+      {
+         if(p.type == POSITION_TYPE_BUY && p.sl < p.open_price)
+            risk_pts = (p.open_price - p.sl) / spec.point;
+         else if(p.type == POSITION_TYPE_SELL && p.sl > p.open_price)
+            risk_pts = (p.sl - p.open_price) / spec.point;
+      }
+
+      if(risk_pts <= 0.0)
+      {
+         const double sl_mult = (profile.validated && profile.default_sl_atr_mult > 0.5) ? profile.default_sl_atr_mult : 1.5;
+         risk_pts = eff_atr_pts * sl_mult;
+      }
+      return MathMax(risk_pts, 1.0);
+   }
+
    static bool IsBeyondStopsAndFreeze(const ENUM_POSITION_TYPE ptype,
                                       const double candidate_sl,
                                       const double current_price,
@@ -67,10 +112,11 @@ private:
       if(candidate_sl <= 0.0 || current_price <= 0.0 || spec.point <= 0.0)
          return false;
 
+      const double tick_pad = (spec.tick_size > 0.0) ? spec.tick_size : spec.point;
       const double min_dist = MathMax(spec.stops_level, spec.freeze_level) * spec.point;
       if(ptype == POSITION_TYPE_BUY)
-         return (candidate_sl < current_price - min_dist - spec.point);
-      return (candidate_sl > current_price + min_dist + spec.point);
+         return (candidate_sl < current_price - min_dist - tick_pad);
+      return (candidate_sl > current_price + min_dist + tick_pad);
    }
 
 public:
@@ -88,7 +134,8 @@ public:
    ExitConfig GetConfig() const { return m_cfg; }
 
    //--- Main exit coordination loop (called on tick after Position/Basket sync)
-   void ManageExits(const CPositionTracker &tracker,
+   //--- Returns true if any position was closed or modified (caller should re-sync)
+   bool ManageExits(const CPositionTracker &tracker,
                     const PositionSummary &pos,
                     const BasketSummary &basket,
                     const SymbolSpecInfo &spec,
@@ -104,24 +151,24 @@ public:
                     OrderResultInfo &last_order)
    {
       if(pos.total_count <= 0 || !spec.is_valid)
-         return;
+         return false;
 
       if(sys_cfg.trading_mode == MODE_SCAN_ONLY)
-         return;
+         return false;
 
       // 1. Account/Basket DD Emergency -> Close all _Symbol + Magic positions
       if(risk_mgr.GetDDBand() == DD_EMERGENCY ||
          (basket.is_active && basket.basket_dd_pct >= sys_cfg.max_basket_dd_pct))
       {
          exec.CloseAllPositions(spec, "OB_DD_EMERGENCY", risk_mgr, last_order);
-         return;
+         return true;
       }
 
       // 2. Abnormal-market protection (if configured)
       if(m_cfg.close_on_abnormal_regime && regime == REGIME_ABNORMAL)
       {
          exec.CloseAllPositions(spec, "OB_ABNORMAL_EXIT", risk_mgr, last_order);
-         return;
+         return true;
       }
 
       // 3. Recovery exit (when hedged or gridded basket reaches target recovery PnL)
@@ -129,14 +176,14 @@ public:
          m_cfg.recovery_exit_money > 0.0 && basket.basket_pnl >= m_cfg.recovery_exit_money)
       {
          exec.CloseAllPositions(spec, "OB_RECOVERY_EXIT", risk_mgr, last_order);
-         return;
+         return true;
       }
 
       // 4. Basket Take Profit
       if(basket.is_active && m_cfg.basket_tp_money > 0.0 && basket.basket_pnl >= m_cfg.basket_tp_money)
       {
          exec.CloseAllPositions(spec, "OB_BASKET_TP", risk_mgr, last_order);
-         return;
+         return true;
       }
 
       // 5. Risk Reduction in DD_CRITICAL or Safe Mode Margin Breach (throttled)
@@ -158,17 +205,26 @@ public:
                                             "OB_RISK_REDUCE", risk_mgr, last_order))
                {
                   m_last_trim_time = now;
-                  return;
+                  return true;
                }
             }
          }
       }
 
-      // 6. Per-position Hard SL enforcement, Breakeven, and Trailing Stop
+      // 6. Per-position Hard SL enforcement, Breakeven, and Auto-Adaptive Trailing Stop
       MqlTick tick;
       if(!SymbolInfoTick(_Symbol, tick))
-         return;
+         return false;
 
+      const AdaptiveTrailingConfig tr_cfg = CAssetProfile::ResolveTrailingConfig(profile, spec, _Symbol);
+      const bool   adaptive_active      = (m_cfg.use_adaptive_trailing && profile.validated && tr_cfg.validated);
+      const double eff_atr_pts          = ComputeEffectiveATRPoints(atr_points, profile);
+      const double min_broker_dist_pts  = (double)(MathMax(spec.stops_level, spec.freeze_level) + 2);
+      const double tick_pts             = (spec.tick_size > 0.0 && spec.point > 0.0)
+                                          ? MathMax(1.0, spec.tick_size / spec.point)
+                                          : 1.0;
+
+      bool any_modified = false;
       const int count = tracker.GetCount();
       for(int i = 0; i < count; i++)
       {
@@ -185,22 +241,29 @@ public:
          // 6a. Hard SL enforcement if missing
          if(m_cfg.enforce_hard_sl && p.sl <= 0.0)
          {
-            const double eff_atr = (atr_points > 10.0) ? atr_points : 100.0;
-            const double sl_dist = MathMax(eff_atr * m_cfg.emergency_sl_atr_mult,
+            const double sl_dist = MathMax(eff_atr_pts * m_cfg.emergency_sl_atr_mult,
                                            (double)(spec.stops_level + 10)) * spec.point;
-            desired_sl = (p.type == POSITION_TYPE_BUY) ? (p.open_price - sl_dist) : (p.open_price + sl_dist);
+            desired_sl = NormalizeToTick((p.type == POSITION_TYPE_BUY) ? (p.open_price - sl_dist) : (p.open_price + sl_dist), spec);
          }
 
          const double profit_points = (p.type == POSITION_TYPE_BUY)
                                       ? (ref_price - p.open_price) / spec.point
                                       : (p.open_price - ref_price) / spec.point;
+         const double ref_risk_pts  = ComputeReferenceRiskPoints(p, spec, profile, eff_atr_pts);
 
-         // 6b. Breakeven
-         if(m_cfg.use_breakeven && profit_points >= m_cfg.be_trigger_points)
+         // 6b. Breakeven (adaptive R/ATR when enabled & profile validated, else fixed ExitConfig)
+         const double eff_be_trigger_pts = adaptive_active
+                                           ? MathMax(tr_cfg.be_trigger_r * ref_risk_pts, tr_cfg.min_trail_dist_points * 0.5)
+                                           : m_cfg.be_trigger_points;
+         const double eff_be_offset_pts  = adaptive_active
+                                           ? MathMax(tr_cfg.be_offset_atr_mult * eff_atr_pts, tick_pts)
+                                           : m_cfg.be_offset_points;
+
+         if(m_cfg.use_breakeven && profit_points >= eff_be_trigger_pts)
          {
-            const double be_sl = (p.type == POSITION_TYPE_BUY)
-                                 ? (p.open_price + m_cfg.be_offset_points * spec.point)
-                                 : (p.open_price - m_cfg.be_offset_points * spec.point);
+            const double be_sl = NormalizeToTick((p.type == POSITION_TYPE_BUY)
+                                                 ? (p.open_price + eff_be_offset_pts * spec.point)
+                                                 : (p.open_price - eff_be_offset_pts * spec.point), spec);
 
             if(p.type == POSITION_TYPE_BUY && (desired_sl <= 0.0 || be_sl > desired_sl))
                desired_sl = be_sl;
@@ -208,39 +271,55 @@ public:
                desired_sl = be_sl;
          }
 
-         // 6c. Trailing Stop
-         if(m_cfg.use_trailing && profit_points >= m_cfg.trail_start_points)
+         // 6c. Auto-Adaptive Trailing Start / Trailing Stop (R-multiple + ATR + AssetProfile)
+         const double eff_trail_start_pts = adaptive_active
+                                              ? MathMax(tr_cfg.trail_start_r * ref_risk_pts, tr_cfg.trail_start_atr_mult * eff_atr_pts)
+                                              : m_cfg.trail_start_points;
+         const double eff_trail_dist_pts  = adaptive_active
+                                              ? MathMax(tr_cfg.trail_dist_atr_mult * eff_atr_pts, MathMax(tr_cfg.min_trail_dist_points, min_broker_dist_pts))
+                                              : MathMax(m_cfg.trail_dist_points, min_broker_dist_pts);
+         const double eff_trail_step_pts  = adaptive_active
+                                              ? MathMax(tr_cfg.trail_step_atr_mult * eff_atr_pts, MathMax(tr_cfg.min_trail_step_points, tick_pts))
+                                              : MathMax(m_cfg.trail_step_points, tick_pts);
+
+         if(m_cfg.use_trailing && profit_points >= eff_trail_start_pts)
          {
-            const double tr_sl = (p.type == POSITION_TYPE_BUY)
-                                 ? (ref_price - m_cfg.trail_dist_points * spec.point)
-                                 : (ref_price + m_cfg.trail_dist_points * spec.point);
+            const double tr_sl = NormalizeToTick((p.type == POSITION_TYPE_BUY)
+                                                 ? (ref_price - eff_trail_dist_pts * spec.point)
+                                                 : (ref_price + eff_trail_dist_pts * spec.point), spec);
 
             if(p.type == POSITION_TYPE_BUY)
             {
-               if(desired_sl <= 0.0 || (tr_sl - desired_sl) >= m_cfg.trail_step_points * spec.point)
+               if(tr_sl > p.open_price &&
+                  (desired_sl <= 0.0 || (tr_sl - desired_sl) >= eff_trail_step_pts * spec.point))
                   desired_sl = tr_sl;
             }
             else
             {
-               if(desired_sl <= 0.0 || (desired_sl - tr_sl) >= m_cfg.trail_step_points * spec.point)
+               if(tr_sl < p.open_price &&
+                  (desired_sl <= 0.0 || (desired_sl - tr_sl) >= eff_trail_step_pts * spec.point))
                   desired_sl = tr_sl;
             }
          }
 
-         // Apply SL update if strictly improved & valid against stops/freeze levels
-         if(desired_sl > 0.0 && MathAbs(desired_sl - p.sl) >= spec.point)
+         // Apply SL update if strictly improved & valid against stops/freeze levels & tick_size
+         desired_sl = NormalizeToTick(desired_sl, spec);
+         const double min_sl_delta = MathMax(spec.point, spec.tick_size) * 0.5;
+         if(desired_sl > 0.0 && MathAbs(desired_sl - p.sl) >= min_sl_delta)
          {
             const bool improved = (p.sl <= 0.0) ||
-                                  (p.type == POSITION_TYPE_BUY  && desired_sl > p.sl) ||
-                                  (p.type == POSITION_TYPE_SELL && desired_sl < p.sl);
+                                  (p.type == POSITION_TYPE_BUY  && desired_sl > p.sl + min_sl_delta) ||
+                                  (p.type == POSITION_TYPE_SELL && desired_sl < p.sl - min_sl_delta);
             if(improved && IsBeyondStopsAndFreeze(p.type, desired_sl, ref_price, spec))
             {
                OrderResultInfo mod_res;
-               exec.ModifyPositionSLTP(p.ticket, desired_sl, p.tp, spec, risk_mgr, mod_res);
+               if(exec.ModifyPositionSLTP(p.ticket, desired_sl, p.tp, spec, risk_mgr, mod_res))
+                  any_modified = true;
                last_order = mod_res;
             }
          }
       }
+      return any_modified;
    }
 };
 

@@ -110,6 +110,15 @@ public:
       m_file_enabled = enable_file;
       m_head         = 0;
       m_count        = 0;
+
+      // In Strategy Tester optimization passes, suppress file I/O and info/debug chatter
+      if(MQLInfoInteger(MQL_OPTIMIZATION))
+      {
+         m_file_enabled = false;
+         if(m_min_level < LOG_WARN)
+            m_min_level = LOG_WARN;
+      }
+
       if(m_file_enabled)
          OpenLogFile();
    }
@@ -158,7 +167,9 @@ public:
          if(m_file_handle != INVALID_HANDLE)
          {
             FileWriteString(m_file_handle, TimeToString(now, TIME_DATE | TIME_SECONDS) + " " + line + "\r\n");
-            FileFlush(m_file_handle);
+            // Avoid synchronous disk flush per line in Strategy Tester (flushed on errors & Deinit)
+            if(!MQLInfoInteger(MQL_TESTER) || level >= LOG_ERROR)
+               FileFlush(m_file_handle);
          }
       }
    }

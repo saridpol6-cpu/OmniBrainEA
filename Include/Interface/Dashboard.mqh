@@ -30,6 +30,15 @@
 #define OB_UI_PAD           10
 #define OB_UI_RESET_CONFIRM_MS 5000
 
+#define OB_SEC_MARKET       0
+#define OB_SEC_AI           1
+#define OB_SEC_SIGNAL       2
+#define OB_SEC_POSITION     3
+#define OB_SEC_RECOVERY     4
+#define OB_SEC_RISK         5
+#define OB_SEC_CONTROLS     6
+#define OB_SEC_COUNT        7
+
 //+------------------------------------------------------------------+
 //| CDashboard: Bounded, 1-Hz Throttled Chart Object Terminal UI     |
 //+------------------------------------------------------------------+
@@ -51,6 +60,8 @@ private:
    // Tracked body object names for fast collapse/expand visibility toggle
    string            m_body_objects[];
    int               m_body_count;
+   bool              m_sec_collapsed[OB_SEC_COUNT];
+   string            m_btn_sec[OB_SEC_COUNT];
 
    // Cached button names
    string            m_btn_collapse;
@@ -60,6 +71,8 @@ private:
    string            m_btn_grid;
    string            m_btn_hedge;
    string            m_btn_reset;
+   string            m_btn_train;
+   string            m_btn_reload;
 
    //--- Internal helper: full object name
    string            ObjName(const string suffix) const
@@ -206,17 +219,163 @@ private:
       }
    }
 
+   //--- Move object Y and set visibility
+   void              SetObjYAndVisible(const string suffix, const int y, const bool visible)
+   {
+      string name = ObjName(suffix);
+      if(ObjectFind(m_chart_id, name) >= 0)
+      {
+         ObjectSetInteger(m_chart_id, name, OBJPROP_YDISTANCE, y);
+         ObjectSetInteger(m_chart_id, name, OBJPROP_TIMEFRAMES, visible ? OBJ_ALL_PERIODS : OBJ_NO_PERIODS);
+      }
+   }
+
+   //--- Move rectangle Y/height and set visibility
+   void              SetRectYAndVisible(const string suffix, const int y, const int h, const bool visible)
+   {
+      string name = ObjName(suffix);
+      if(ObjectFind(m_chart_id, name) >= 0)
+      {
+         ObjectSetInteger(m_chart_id, name, OBJPROP_YDISTANCE, y);
+         ObjectSetInteger(m_chart_id, name, OBJPROP_YSIZE, h);
+         ObjectSetInteger(m_chart_id, name, OBJPROP_TIMEFRAMES, visible ? OBJ_ALL_PERIODS : OBJ_NO_PERIODS);
+      }
+   }
+
+   //--- Reflow all body sections dynamically based on individual collapse state
+   void              ReflowLayout()
+   {
+      int body_y = m_y + 66;
+      int cur_y  = body_y;
+
+      // 2. Status strip (always visible when body is expanded)
+      SetRectYAndVisible("SEC2_BG", cur_y + 2, 38, true);
+      SetObjYAndVisible("S2_ENTRIES", cur_y + 6,  true);
+      SetObjYAndVisible("S2_MARKET",  cur_y + 6,  true);
+      SetObjYAndVisible("S2_AI",      cur_y + 6,  true);
+      SetObjYAndVisible("S2_GATE",    cur_y + 6,  true);
+      SetObjYAndVisible("S2_EXEC",    cur_y + 22, true);
+      cur_y += 38 + 4;
+
+      // 3. MARKET
+      bool c3 = m_sec_collapsed[OB_SEC_MARKET];
+      int  h3 = c3 ? 22 : 66;
+      SetRectYAndVisible("SEC3_BG", cur_y, h3, true);
+      SetObjYAndVisible("S3_HDR",   cur_y + 4, true);
+      SetObjYAndVisible("BTN_SEC3", cur_y + 2, true);
+      if(ObjectFind(m_chart_id, m_btn_sec[OB_SEC_MARKET]) >= 0)
+         ObjectSetString(m_chart_id, m_btn_sec[OB_SEC_MARKET], OBJPROP_TEXT, c3 ? "[+]" : "[-]");
+      SetObjYAndVisible("S3_L1", cur_y + 20, !c3);
+      SetObjYAndVisible("S3_L2", cur_y + 34, !c3);
+      SetObjYAndVisible("S3_L3", cur_y + 48, !c3);
+      cur_y += h3 + 4;
+
+      // 4. AI / ONNX
+      bool c4 = m_sec_collapsed[OB_SEC_AI];
+      int  h4 = c4 ? 22 : 66;
+      SetRectYAndVisible("SEC4_BG", cur_y, h4, true);
+      SetObjYAndVisible("S4_HDR",   cur_y + 4, true);
+      SetObjYAndVisible("BTN_SEC4", cur_y + 2, true);
+      if(ObjectFind(m_chart_id, m_btn_sec[OB_SEC_AI]) >= 0)
+         ObjectSetString(m_chart_id, m_btn_sec[OB_SEC_AI], OBJPROP_TEXT, c4 ? "[+]" : "[-]");
+      SetObjYAndVisible("S4_L1", cur_y + 20, !c4);
+      SetObjYAndVisible("S4_L2", cur_y + 34, !c4);
+      SetObjYAndVisible("S4_L3", cur_y + 48, !c4);
+      cur_y += h4 + 4;
+
+      // 5. SIGNAL
+      bool c5 = m_sec_collapsed[OB_SEC_SIGNAL];
+      int  h5 = c5 ? 22 : 66;
+      SetRectYAndVisible("SEC5_BG", cur_y, h5, true);
+      SetObjYAndVisible("S5_HDR",   cur_y + 4, true);
+      SetObjYAndVisible("BTN_SEC5", cur_y + 2, true);
+      if(ObjectFind(m_chart_id, m_btn_sec[OB_SEC_SIGNAL]) >= 0)
+         ObjectSetString(m_chart_id, m_btn_sec[OB_SEC_SIGNAL], OBJPROP_TEXT, c5 ? "[+]" : "[-]");
+      SetObjYAndVisible("S5_L1", cur_y + 20, !c5);
+      SetObjYAndVisible("S5_L2", cur_y + 34, !c5);
+      SetObjYAndVisible("S5_L3", cur_y + 48, !c5);
+      cur_y += h5 + 4;
+
+      // 6. POSITION / BASKET
+      bool c6 = m_sec_collapsed[OB_SEC_POSITION];
+      int  h6 = c6 ? 22 : 54;
+      SetRectYAndVisible("SEC6_BG", cur_y, h6, true);
+      SetObjYAndVisible("S6_HDR",   cur_y + 4, true);
+      SetObjYAndVisible("BTN_SEC6", cur_y + 2, true);
+      if(ObjectFind(m_chart_id, m_btn_sec[OB_SEC_POSITION]) >= 0)
+         ObjectSetString(m_chart_id, m_btn_sec[OB_SEC_POSITION], OBJPROP_TEXT, c6 ? "[+]" : "[-]");
+      SetObjYAndVisible("S6_L1", cur_y + 20, !c6);
+      SetObjYAndVisible("S6_L2", cur_y + 34, !c6);
+      cur_y += h6 + 4;
+
+      // 7. RECOVERY
+      bool c7 = m_sec_collapsed[OB_SEC_RECOVERY];
+      int  h7 = c7 ? 22 : 54;
+      SetRectYAndVisible("SEC7_BG", cur_y, h7, true);
+      SetObjYAndVisible("S7_HDR",   cur_y + 4, true);
+      SetObjYAndVisible("BTN_SEC7", cur_y + 2, true);
+      if(ObjectFind(m_chart_id, m_btn_sec[OB_SEC_RECOVERY]) >= 0)
+         ObjectSetString(m_chart_id, m_btn_sec[OB_SEC_RECOVERY], OBJPROP_TEXT, c7 ? "[+]" : "[-]");
+      SetObjYAndVisible("S7_L1", cur_y + 20, !c7);
+      SetObjYAndVisible("S7_L2", cur_y + 34, !c7);
+      cur_y += h7 + 4;
+
+      // 8. RISK & DRAWDOWN GATE
+      bool c8 = m_sec_collapsed[OB_SEC_RISK];
+      int  h8 = c8 ? 22 : 70;
+      SetRectYAndVisible("SEC8_BG", cur_y, h8, true);
+      SetObjYAndVisible("S8_HDR",   cur_y + 4, true);
+      SetObjYAndVisible("BTN_SEC8", cur_y + 2, true);
+      if(ObjectFind(m_chart_id, m_btn_sec[OB_SEC_RISK]) >= 0)
+         ObjectSetString(m_chart_id, m_btn_sec[OB_SEC_RISK], OBJPROP_TEXT, c8 ? "[+]" : "[-]");
+      SetObjYAndVisible("S8_L1", cur_y + 20, !c8);
+      SetObjYAndVisible("S8_L2", cur_y + 34, !c8);
+      SetObjYAndVisible("S8_L3", cur_y + 50, !c8);
+      cur_y += h8 + 4;
+
+      // 9. CONTROLS & FOOTER
+      bool c9 = m_sec_collapsed[OB_SEC_CONTROLS];
+      int  h9 = c9 ? 22 : 172;
+      SetRectYAndVisible("SEC9_BG", cur_y, h9, true);
+      SetObjYAndVisible("S9_HDR",   cur_y + 4, true);
+      SetObjYAndVisible("BTN_SEC9", cur_y + 2, true);
+      if(ObjectFind(m_chart_id, m_btn_sec[OB_SEC_CONTROLS]) >= 0)
+         ObjectSetString(m_chart_id, m_btn_sec[OB_SEC_CONTROLS], OBJPROP_TEXT, c9 ? "[+]" : "[-]");
+      SetObjYAndVisible("BTN_ENTRIES", cur_y + 22, !c9);
+      SetObjYAndVisible("BTN_SAFE",    cur_y + 22, !c9);
+      SetObjYAndVisible("BTN_ESTOP",   cur_y + 22, !c9);
+      SetObjYAndVisible("BTN_GRID",    cur_y + 48, !c9);
+      SetObjYAndVisible("BTN_HEDGE",   cur_y + 48, !c9);
+      SetObjYAndVisible("BTN_RESET",   cur_y + 48, !c9);
+      SetObjYAndVisible("BTN_TRAIN",   cur_y + 74, !c9);
+      SetObjYAndVisible("BTN_RELOAD",  cur_y + 74, !c9);
+      SetObjYAndVisible("S9_TRN",      cur_y + 102, !c9);
+      SetObjYAndVisible("S9_ORD",      cur_y + 118, !c9);
+      SetObjYAndVisible("S9_ERR",      cur_y + 134, !c9);
+      SetObjYAndVisible("S9_INV",      cur_y + 150, !c9);
+      cur_y += h9 + 4;
+
+      SetRectYAndVisible("BG_BODY", body_y, cur_y - body_y, true);
+   }
+
    //--- Apply collapse/expand visibility to all body objects
    void              ApplyVisibility()
    {
-      long tf_mask = m_collapsed ? OBJ_NO_PERIODS : OBJ_ALL_PERIODS;
-      for(int i = 0; i < m_body_count; i++)
+      if(m_collapsed)
       {
-         if(ObjectFind(m_chart_id, m_body_objects[i]) >= 0)
-            ObjectSetInteger(m_chart_id, m_body_objects[i], OBJPROP_TIMEFRAMES, tf_mask);
+         for(int i = 0; i < m_body_count; i++)
+         {
+            if(ObjectFind(m_chart_id, m_body_objects[i]) >= 0)
+               ObjectSetInteger(m_chart_id, m_body_objects[i], OBJPROP_TIMEFRAMES, OBJ_NO_PERIODS);
+         }
+         if(ObjectFind(m_chart_id, m_btn_collapse) >= 0)
+            ObjectSetString(m_chart_id, m_btn_collapse, OBJPROP_TEXT, "[+]");
+         return;
       }
+
       if(ObjectFind(m_chart_id, m_btn_collapse) >= 0)
-         ObjectSetString(m_chart_id, m_btn_collapse, OBJPROP_TEXT, m_collapsed ? "[+]" : "[-]");
+         ObjectSetString(m_chart_id, m_btn_collapse, OBJPROP_TEXT, "[-]");
+      ReflowLayout();
    }
 
    //--- Color helpers
@@ -316,6 +475,11 @@ public:
       m_reset_confirm_pending = false;
       m_reset_confirm_ts_ms   = 0;
       m_body_count            = 0;
+      for(int i = 0; i < OB_SEC_COUNT; i++)
+      {
+         m_sec_collapsed[i] = false;
+         m_btn_sec[i]       = "";
+      }
    }
 
                     ~CDashboard()
@@ -349,6 +513,8 @@ public:
       m_reset_confirm_ts_ms   = 0;
       m_body_count            = 0;
       ArrayResize(m_body_objects, 0);
+      for(int i = 0; i < OB_SEC_COUNT; i++)
+         m_sec_collapsed[i] = false;
 
       // Skip UI rendering in non-visual Strategy Tester to preserve speed
       m_headless_skip = (MQLInfoInteger(MQL_TESTER) && !MQLInfoInteger(MQL_VISUAL_MODE));
@@ -382,7 +548,7 @@ public:
 
       // Outer body backdrop (sections 2..9)
       int body_y = cur_y;
-      CreateRect("BG_BODY", m_x, body_y, w, 560, OB_CLR_BG, OB_CLR_BORDER, true);
+      CreateRect("BG_BODY", m_x, body_y, w, 620, OB_CLR_BG, OB_CLR_BORDER, true);
 
       // 2. STATUS STRIP
       int h2 = 38;
@@ -398,6 +564,8 @@ public:
       int h3 = 66;
       CreateRect("SEC3_BG", m_x + 4, cur_y, w - 8, h3, OB_CLR_PANEL, OB_CLR_BORDER, true);
       CreateLabel("S3_HDR",  lx, cur_y + 4,  "MARKET", OB_CLR_INFO, 8, OB_FONT_UI, true);
+      m_btn_sec[OB_SEC_MARKET] = ObjName("BTN_SEC3");
+      CreateButton("BTN_SEC3", m_x + w - 34, cur_y + 2, 24, 16, "[-]", OB_CLR_TEXT_SEC, OB_CLR_SECONDARY, OB_CLR_BORDER, 7, true);
       CreateLabel("S3_L1",   lx, cur_y + 20, "Class: UNKNOWN | Bid: 0.00000 | Ask: 0.00000", OB_CLR_TEXT, 8, OB_FONT_MONO, true);
       CreateLabel("S3_L2",   lx, cur_y + 34, "Spread: 0.0 pts | ATR: 0.0 pts | Age: 0s", OB_CLR_TEXT_SEC, 8, OB_FONT_MONO, true);
       CreateLabel("S3_L3",   lx, cur_y + 48, "Regime: UNKNOWN | MTF: NEUTRAL", OB_CLR_NEUTRAL, 8, OB_FONT_UI, true);
@@ -407,6 +575,8 @@ public:
       int h4 = 66;
       CreateRect("SEC4_BG", m_x + 4, cur_y, w - 8, h4, OB_CLR_PANEL, OB_CLR_BORDER, true);
       CreateLabel("S4_HDR",  lx, cur_y + 4,  "AI / ONNX (ADVISORY ONLY)", OB_CLR_INFO, 8, OB_FONT_UI, true);
+      m_btn_sec[OB_SEC_AI] = ObjName("BTN_SEC4");
+      CreateButton("BTN_SEC4", m_x + w - 34, cur_y + 2, 24, 16, "[-]", OB_CLR_TEXT_SEC, OB_CLR_SECONDARY, OB_CLR_BORDER, 7, true);
       CreateLabel("S4_L1",   lx, cur_y + 20, "Status: NOT AVAILABLE | Model: N/A", OB_CLR_SELL, 8, OB_FONT_UI, true);
       CreateLabel("S4_L2",   lx, cur_y + 34, "Dir: HOLD | B: --  S: --  H: -- | 0.0 ms", OB_CLR_TEXT_SEC, 8, OB_FONT_MONO, true);
       CreateLabel("S4_L3",   lx, cur_y + 48, "AI Regime: UNKNOWN | Rec: HOLD", OB_CLR_TEXT_SEC, 8, OB_FONT_UI, true);
@@ -416,6 +586,8 @@ public:
       int h5 = 66;
       CreateRect("SEC5_BG", m_x + 4, cur_y, w - 8, h5, OB_CLR_PANEL, OB_CLR_BORDER, true);
       CreateLabel("S5_HDR",  lx, cur_y + 4,  "SIGNAL", OB_CLR_INFO, 8, OB_FONT_UI, true);
+      m_btn_sec[OB_SEC_SIGNAL] = ObjName("BTN_SEC5");
+      CreateButton("BTN_SEC5", m_x + w - 34, cur_y + 2, 24, 16, "[-]", OB_CLR_TEXT_SEC, OB_CLR_SECONDARY, OB_CLR_BORDER, 7, true);
       CreateLabel("S5_L1",   lx, cur_y + 20, "HOLD | NONE | Conf: 0.0% (HOLD)", OB_CLR_NEUTRAL, 8, OB_FONT_UI, true);
       CreateLabel("S5_L2",   lx, cur_y + 34, "Entry: 0.00000 | SL: 0.00000 | TP: 0.00000 | R: 0.00", OB_CLR_TEXT_SEC, 8, OB_FONT_MONO, true);
       CreateLabel("S5_L3",   lx, cur_y + 48, "Rationale: --", OB_CLR_TEXT_SEC, 8, OB_FONT_UI, true);
@@ -425,6 +597,8 @@ public:
       int h6 = 54;
       CreateRect("SEC6_BG", m_x + 4, cur_y, w - 8, h6, OB_CLR_PANEL, OB_CLR_BORDER, true);
       CreateLabel("S6_HDR",  lx, cur_y + 4,  "POSITION / BASKET (_Symbol + Magic)", OB_CLR_INFO, 8, OB_FONT_UI, true);
+      m_btn_sec[OB_SEC_POSITION] = ObjName("BTN_SEC6");
+      CreateButton("BTN_SEC6", m_x + w - 34, cur_y + 2, 24, 16, "[-]", OB_CLR_TEXT_SEC, OB_CLR_SECONDARY, OB_CLR_BORDER, 7, true);
       CreateLabel("S6_L1",   lx, cur_y + 20, "Open: 0 (B:0 S:0) | NetVol: 0.00 (B:0.00 S:0.00)", OB_CLR_TEXT, 8, OB_FONT_MONO, true);
       CreateLabel("S6_L2",   lx, cur_y + 34, "Float PnL: 0.00 | Risk: 0.00 | BE: 0.00000", OB_CLR_TEXT_SEC, 8, OB_FONT_MONO, true);
       cur_y += h6 + 4;
@@ -433,6 +607,8 @@ public:
       int h7 = 54;
       CreateRect("SEC7_BG", m_x + 4, cur_y, w - 8, h7, OB_CLR_PANEL, OB_CLR_BORDER, true);
       CreateLabel("S7_HDR",  lx, cur_y + 4,  "RECOVERY (OPTIONAL - NO MARTINGALE)", OB_CLR_INFO, 8, OB_FONT_UI, true);
+      m_btn_sec[OB_SEC_RECOVERY] = ObjName("BTN_SEC7");
+      CreateButton("BTN_SEC7", m_x + w - 34, cur_y + 2, 24, 16, "[-]", OB_CLR_TEXT_SEC, OB_CLR_SECONDARY, OB_CLR_BORDER, 7, true);
       CreateLabel("S7_L1",   lx, cur_y + 20, "GRID: OFF (INACTIVE) | Levels: 0/0 | Mult: 1.0x", OB_CLR_NEUTRAL, 8, OB_FONT_MONO, true);
       CreateLabel("S7_L2",   lx, cur_y + 34, "HEDGE: OFF (INACTIVE) | Vol: 0.00 (0.0%)", OB_CLR_NEUTRAL, 8, OB_FONT_MONO, true);
       cur_y += h7 + 4;
@@ -441,22 +617,28 @@ public:
       int h8 = 70;
       CreateRect("SEC8_BG", m_x + 4, cur_y, w - 8, h8, OB_CLR_PANEL, OB_CLR_BORDER, true);
       CreateLabel("S8_HDR",  lx, cur_y + 4,  "RISK & DRAWDOWN GATE", OB_CLR_INFO, 8, OB_FONT_UI, true);
+      m_btn_sec[OB_SEC_RISK] = ObjName("BTN_SEC8");
+      CreateButton("BTN_SEC8", m_x + w - 34, cur_y + 2, 24, 16, "[-]", OB_CLR_TEXT_SEC, OB_CLR_SECONDARY, OB_CLR_BORDER, 7, true);
       CreateLabel("S8_L1",   lx, cur_y + 20, "Bal: 0.00 | Eq: 0.00 | FreeM: 0.00 | ML: 0.0%", OB_CLR_TEXT, 8, OB_FONT_MONO, true);
       CreateLabel("S8_L2",   lx, cur_y + 34, "DD Day: 0.00% | Tot: 0.00% | Bsk: 0.00% | Tier: NORMAL", OB_CLR_BUY, 8, OB_FONT_MONO, true);
       CreateLabel("S8_L3",   lx, cur_y + 50, "RISK GATE: NOT VALIDATED", OB_CLR_WARNING, 8, OB_FONT_UI, true);
       cur_y += h8 + 4;
 
       // 9. CONTROLS & FOOTER
-      int h9 = 114;
+      int h9 = 172;
       CreateRect("SEC9_BG", m_x + 4, cur_y, w - 8, h9, OB_CLR_PANEL, OB_CLR_BORDER, true);
+      CreateLabel("S9_HDR",  lx, cur_y + 4,  "CONTROLS", OB_CLR_INFO, 8, OB_FONT_UI, true);
+      m_btn_sec[OB_SEC_CONTROLS] = ObjName("BTN_SEC9");
+      CreateButton("BTN_SEC9", m_x + w - 34, cur_y + 2, 24, 16, "[-]", OB_CLR_TEXT_SEC, OB_CLR_SECONDARY, OB_CLR_BORDER, 7, true);
 
       int bw = 140;
       int bh = 22;
       int bx1 = lx;
       int bx2 = lx + bw + 6;
       int bx3 = lx + (bw + 6) * 2;
-      int by1 = cur_y + 6;
-      int by2 = cur_y + 32;
+      int by1 = cur_y + 22;
+      int by2 = cur_y + 48;
+      int by3 = cur_y + 74;
 
       m_btn_entries = ObjName("BTN_ENTRIES");
       m_btn_safe    = ObjName("BTN_SAFE");
@@ -464,6 +646,8 @@ public:
       m_btn_grid    = ObjName("BTN_GRID");
       m_btn_hedge   = ObjName("BTN_HEDGE");
       m_btn_reset   = ObjName("BTN_RESET");
+      m_btn_train   = ObjName("BTN_TRAIN");
+      m_btn_reload  = ObjName("BTN_RELOAD");
 
       CreateButton("BTN_ENTRIES", bx1, by1, bw, bh, "ENTRIES: OFF", OB_CLR_NEUTRAL, OB_CLR_SECONDARY, OB_CLR_BORDER, 8, true);
       CreateButton("BTN_SAFE",    bx2, by1, bw, bh, "SAFE MODE: OFF", OB_CLR_TEXT, OB_CLR_SECONDARY, OB_CLR_BORDER, 8, true);
@@ -473,9 +657,13 @@ public:
       CreateButton("BTN_HEDGE",   bx2, by2, bw, bh, "HEDGE: OFF", OB_CLR_NEUTRAL, OB_CLR_SECONDARY, OB_CLR_BORDER, 8, true);
       CreateButton("BTN_RESET",   bx3, by2, bw, bh, "RESET DAILY", OB_CLR_TEXT_SEC, OB_CLR_SECONDARY, OB_CLR_BORDER, 8, true);
 
-      CreateLabel("S9_ORD", lx, cur_y + 62, "Last Order: NONE | Ret: 0 (NONE) | Err: 0", OB_CLR_TEXT_SEC, 8, OB_FONT_MONO, true);
-      CreateLabel("S9_ERR", lx, cur_y + 78, "Event: -- | Up: 00:00:00 | Msg: --", OB_CLR_TEXT_SEC, 8, OB_FONT_MONO, true);
-      CreateLabel("S9_INV", lx, cur_y + 94, "UI reads backend snapshot only | Controls never bypass RiskGate", OB_CLR_TEXT_SEC, 7, OB_FONT_UI, true);
+      CreateButton("BTN_TRAIN",   bx1, by3, bw * 2 + 6, bh, "TRAIN MODEL", OB_CLR_INFO, OB_CLR_SECONDARY, OB_CLR_INFO, 8, true);
+      CreateButton("BTN_RELOAD",  bx3, by3, bw, bh, "RELOAD AI", OB_CLR_TEXT, OB_CLR_SECONDARY, OB_CLR_BORDER, 8, true);
+
+      CreateLabel("S9_TRN", lx, cur_y + 102, "Train: Idle", OB_CLR_TEXT_SEC, 8, OB_FONT_MONO, true);
+      CreateLabel("S9_ORD", lx, cur_y + 118, "Last Order: NONE | Ret: 0 (NONE) | Err: 0", OB_CLR_TEXT_SEC, 8, OB_FONT_MONO, true);
+      CreateLabel("S9_ERR", lx, cur_y + 134, "Event: -- | Up: 00:00:00 | Msg: --", OB_CLR_TEXT_SEC, 8, OB_FONT_MONO, true);
+      CreateLabel("S9_INV", lx, cur_y + 150, "UI reads backend snapshot only | Controls never bypass RiskGate", OB_CLR_TEXT_SEC, 7, OB_FONT_UI, true);
 
       m_initialized = true;
       ApplyVisibility();
@@ -494,6 +682,17 @@ public:
       m_initialized = false;
       m_body_count  = 0;
       ArrayResize(m_body_objects, 0);
+   }
+
+   //--- Fast pre-check so caller can skip building DashboardSnapshot when throttled/headless
+   bool              ShouldUpdate(const bool force = false) const
+   {
+      if(!m_initialized || m_headless_skip)
+         return false;
+      if(force || m_last_update_ms == 0)
+         return true;
+      ulong min_interval_ms = (ulong)(1000 / MathMax(1, OB_DASHBOARD_MAX_HZ));
+      return ((GetTickCount64() - m_last_update_ms) >= min_interval_ms);
    }
 
    //--- Throttled (max 1 Hz) render from backend DashboardSnapshot
@@ -715,6 +914,46 @@ public:
       if(!m_reset_confirm_pending)
          SetButtonStyle(m_btn_reset, "RESET DAILY", OB_CLR_TEXT_SEC, OB_CLR_SECONDARY, OB_CLR_BORDER);
 
+      color tr_clr     = OB_CLR_INFO;
+      string tr_lbl    = "TRAIN MODEL";
+      color tr_txt_clr = OB_CLR_TEXT_SEC;
+
+      if(snap.train_status == TRAIN_EXPORTING)
+      {
+         tr_clr     = OB_CLR_WARNING;
+         tr_lbl     = "EXPORTING...";
+         tr_txt_clr = OB_CLR_WARNING;
+      }
+      else if(snap.train_status == TRAIN_WAITING_PYTHON || snap.train_status == TRAIN_TRAINING)
+      {
+         tr_clr     = OB_CLR_WARNING;
+         tr_lbl     = "TRAINING...";
+         tr_txt_clr = OB_CLR_WARNING;
+      }
+      else if(snap.train_status == TRAIN_READY)
+      {
+         tr_clr     = OB_CLR_BUY;
+         tr_lbl     = "TRAIN MODEL";
+         tr_txt_clr = OB_CLR_BUY;
+      }
+      else if(snap.train_status == TRAIN_ERROR)
+      {
+         tr_clr     = OB_CLR_SELL;
+         tr_lbl     = "TRAIN FAILED";
+         tr_txt_clr = OB_CLR_SELL;
+      }
+      else if(snap.train_status == TRAIN_BLOCKED_TESTER)
+      {
+         tr_clr     = OB_CLR_NEUTRAL;
+         tr_lbl     = "TRAIN BLOCKED";
+         tr_txt_clr = OB_CLR_TEXT_SEC;
+      }
+      SetButtonStyle(m_btn_train, tr_lbl, tr_clr, OB_CLR_SECONDARY,
+                     (snap.train_status == TRAIN_BLOCKED_TESTER) ? OB_CLR_BORDER : tr_clr);
+
+      string tr_status_line = (snap.train_status_text != "") ? snap.train_status_text : TrainStatusToString(snap.train_status);
+      SetText("S9_TRN", "Train: " + Truncate(tr_status_line, 58), tr_txt_clr);
+
       SetText("S9_ORD",
               StringFormat("Last Order: %s | Ret: %u (%s) | Err: %d",
                            snap.last_order.action_label,
@@ -750,6 +989,19 @@ public:
       {
          SetCollapsed(!m_collapsed);
          return UI_CMD_TOGGLE_COLLAPSE;
+      }
+      for(int i = 0; i < OB_SEC_COUNT; i++)
+      {
+         if(sparam == m_btn_sec[i])
+         {
+            m_sec_collapsed[i] = !m_sec_collapsed[i];
+            if(!m_collapsed)
+            {
+               ApplyVisibility();
+               ChartRedraw(m_chart_id);
+            }
+            return UI_CMD_NONE;
+         }
       }
       if(sparam == m_btn_entries)
       {
@@ -791,6 +1043,16 @@ public:
          SetButtonStyle(m_btn_reset, "RESET DAILY", OB_CLR_TEXT_SEC, OB_CLR_SECONDARY, OB_CLR_BORDER);
          ChartRedraw(m_chart_id);
          return UI_CMD_RESET_DAILY_STATS;
+      }
+      if(sparam == m_btn_train)
+      {
+         ChartRedraw(m_chart_id);
+         return UI_CMD_TRAIN_MODEL;
+      }
+      if(sparam == m_btn_reload)
+      {
+         ChartRedraw(m_chart_id);
+         return UI_CMD_RELOAD_AI;
       }
 
       return UI_CMD_NONE;

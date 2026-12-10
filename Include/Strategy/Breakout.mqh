@@ -14,6 +14,11 @@ private:
    ENUM_TIMEFRAMES m_tf;
    int             m_atr_handle;
 
+   datetime        m_cached_bar_time;
+   bool            m_cache_valid;
+   MqlRates        m_rates[];
+   double          m_atr_b[];
+
    void ReleaseHandles()
    {
       if(m_atr_handle != INVALID_HANDLE) { IndicatorRelease(m_atr_handle); m_atr_handle = INVALID_HANDLE; }
@@ -22,8 +27,10 @@ private:
 public:
    CBreakoutStrategy()
    {
-      m_tf         = PERIOD_M15;
-      m_atr_handle = INVALID_HANDLE;
+      m_tf              = PERIOD_M15;
+      m_atr_handle      = INVALID_HANDLE;
+      m_cached_bar_time = 0;
+      m_cache_valid     = false;
    }
 
    ~CBreakoutStrategy()
@@ -44,6 +51,8 @@ public:
    void Deinit()
    {
       ReleaseHandles();
+      m_cached_bar_time = 0;
+      m_cache_valid     = false;
    }
 
    bool Evaluate(const SymbolSpecInfo &spec,
@@ -64,43 +73,52 @@ public:
          return false;
 
       const int bars_needed = 25;
-      if(Bars(_Symbol, m_tf) < 30 || BarsCalculated(m_atr_handle) < 30)
-         return false;
+      const datetime cur_bar = iTime(_Symbol, m_tf, 0);
+      if(!m_cache_valid || cur_bar <= 0 || cur_bar != m_cached_bar_time)
+      {
+         m_cache_valid = false;
+         if(Bars(_Symbol, m_tf) < 30 || BarsCalculated(m_atr_handle) < 30)
+            return false;
 
-      MqlRates rates[];
-      double atr_b[];
-      ArraySetAsSeries(rates, true);
-      ArraySetAsSeries(atr_b, true);
+         ArraySetAsSeries(m_rates, true);
+         ArraySetAsSeries(m_atr_b, true);
 
-      if(CopyRates(_Symbol, m_tf, 0, bars_needed, rates) < bars_needed) return false;
-      if(CopyBuffer(m_atr_handle, 0, 0, 5, atr_b) < 5)                  return false;
+         if(CopyRates(_Symbol, m_tf, 0, bars_needed, m_rates) < bars_needed) return false;
+         if(CopyBuffer(m_atr_handle, 0, 0, 5, m_atr_b) < 5)                  return false;
 
-      const double atr = atr_b[1];
+         if(cur_bar > 0)
+         {
+            m_cached_bar_time = cur_bar;
+            m_cache_valid     = true;
+         }
+      }
+
+      const double atr = m_atr_b[1];
       if(atr <= 0.0)
          return false;
 
       // Prior 15-bar compression box [2..16]
-      double box_high = rates[2].high;
-      double box_low  = rates[2].low;
+      double box_high = m_rates[2].high;
+      double box_low  = m_rates[2].low;
       for(int i = 3; i <= 16; i++)
       {
-         box_high = MathMax(box_high, rates[i].high);
-         box_low  = MathMin(box_low, rates[i].low);
+         box_high = MathMax(box_high, m_rates[i].high);
+         box_low  = MathMin(box_low, m_rates[i].low);
       }
 
       const double box_height = box_high - box_low;
       if(box_height <= 0.0 || box_height > 2.8 * atr)
          return false; // Not compressed enough
 
-      const double bar_range = rates[1].high - rates[1].low;
+      const double bar_range = m_rates[1].high - m_rates[1].low;
       if(bar_range < 1.05 * atr)
          return false; // Breakout bar lacks expansion
 
       const double tp_mult = MathMax(2.0, profile.default_tp_atr_mult);
 
       // Bullish breakout above compressed box
-      if(rates[1].close > box_high && rates[1].close > rates[1].open &&
-         (rates[1].close - rates[1].low) >= 0.65 * bar_range)
+      if(m_rates[1].close > box_high && m_rates[1].close > m_rates[1].open &&
+         (m_rates[1].close - m_rates[1].low) >= 0.65 * bar_range)
       {
          // Do not break out directly into aligned bearish HTF (D1+H4 both SELL)
          if(mtf.d1.bias == DIR_SELL && mtf.h4.bias == DIR_SELL)
@@ -125,14 +143,14 @@ public:
          out.score         = 64.0 + (mtf.buy_aligned ? 8.0 : 0.0) + MathMin(8.0, (2.8 - box_height / atr) * 5.0);
          out.rationale     = StringFormat("15-bar box compression (%.2f ATR) broken upward with expansion", box_height / atr);
          out.invalidation  = StringFormat("Close back below %.5f (failed breakout)", sl);
-         out.bar_time      = rates[1].time;
+         out.bar_time      = m_rates[1].time;
          out.is_valid      = (out.expected_r >= 1.5);
          return out.is_valid;
       }
 
       // Bearish breakout below compressed box
-      if(rates[1].close < box_low && rates[1].close < rates[1].open &&
-         (rates[1].high - rates[1].close) >= 0.65 * bar_range)
+      if(m_rates[1].close < box_low && m_rates[1].close < m_rates[1].open &&
+         (m_rates[1].high - m_rates[1].close) >= 0.65 * bar_range)
       {
          if(mtf.d1.bias == DIR_BUY && mtf.h4.bias == DIR_BUY)
             return false;
@@ -156,7 +174,7 @@ public:
          out.score         = 64.0 + (mtf.sell_aligned ? 8.0 : 0.0) + MathMin(8.0, (2.8 - box_height / atr) * 5.0);
          out.rationale     = StringFormat("15-bar box compression (%.2f ATR) broken downward with expansion", box_height / atr);
          out.invalidation  = StringFormat("Close back above %.5f (failed breakout)", sl);
-         out.bar_time      = rates[1].time;
+         out.bar_time      = m_rates[1].time;
          out.is_valid      = (out.expected_r >= 1.5);
          return out.is_valid;
       }

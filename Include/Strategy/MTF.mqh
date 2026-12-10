@@ -100,6 +100,8 @@ private:
    };
 
    TFHandles m_tf[5];
+   datetime  m_cached_bar_time[5];
+   TFContext m_cached_ctx[5];
 
    void ReleaseAll()
    {
@@ -108,6 +110,8 @@ private:
          if(m_tf[i].ema_fast != INVALID_HANDLE) { IndicatorRelease(m_tf[i].ema_fast); m_tf[i].ema_fast = INVALID_HANDLE; }
          if(m_tf[i].ema_slow != INVALID_HANDLE) { IndicatorRelease(m_tf[i].ema_slow); m_tf[i].ema_slow = INVALID_HANDLE; }
          if(m_tf[i].atr      != INVALID_HANDLE) { IndicatorRelease(m_tf[i].atr);      m_tf[i].atr      = INVALID_HANDLE; }
+         m_cached_bar_time[i] = 0;
+         m_cached_ctx[i].Reset(m_tf[i].tf);
       }
    }
 
@@ -120,6 +124,13 @@ private:
          m_tf[idx].atr      == INVALID_HANDLE)
       {
          return false;
+      }
+
+      const datetime cur_bar = iTime(_Symbol, m_tf[idx].tf, 0);
+      if(cur_bar > 0 && cur_bar == m_cached_bar_time[idx] && m_cached_ctx[idx].has_history)
+      {
+         out = m_cached_ctx[idx];
+         return true;
       }
 
       const int min_bars = 55;
@@ -168,6 +179,11 @@ private:
       else
          out.bias = DIR_NONE;
 
+      if(cur_bar > 0)
+      {
+         m_cached_bar_time[idx] = cur_bar;
+         m_cached_ctx[idx]      = out;
+      }
       return true;
    }
 
@@ -179,6 +195,11 @@ public:
       m_tf[2].Reset(PERIOD_H1,  "H1");
       m_tf[3].Reset(PERIOD_M15, "M15");
       m_tf[4].Reset(PERIOD_M5,  "M5");
+      for(int i = 0; i < 5; i++)
+      {
+         m_cached_bar_time[i] = 0;
+         m_cached_ctx[i].Reset(m_tf[i].tf);
+      }
    }
 
    ~CMTFAnalyzer()

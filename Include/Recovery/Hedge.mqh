@@ -152,6 +152,10 @@ private:
    long            m_magic_number;
    HedgeConfig     m_config;
    HedgeEvalResult m_last_eval;
+   long            m_comm_pos_ids[];
+   double          m_comm_pos_vols[];
+   double          m_comm_pos_vals[];
+   int             m_comm_cache_count;
 
    double NormalizeVolume(const double vol, const SymbolSpecInfo &spec) const
    {
@@ -247,14 +251,61 @@ private:
       return comm;
    }
 
-   void ScanSymbolMagicExposure(HedgeExposureSnapshot &snap) const
+   double GetCachedPositionCommission(const long pos_id, const double vol)
+   {
+      if(pos_id <= 0)
+         return 0.0;
+
+      for(int i = 0; i < m_comm_cache_count; i++)
+      {
+         if(m_comm_pos_ids[i] == pos_id && MathAbs(m_comm_pos_vols[i] - vol) < 1e-9)
+            return m_comm_pos_vals[i];
+      }
+
+      const double comm = CalcPositionDealCommission(pos_id);
+
+      for(int i = 0; i < m_comm_cache_count; i++)
+      {
+         if(m_comm_pos_ids[i] == pos_id)
+         {
+            m_comm_pos_vols[i] = vol;
+            m_comm_pos_vals[i] = comm;
+            return comm;
+         }
+      }
+
+      const int cap = ArraySize(m_comm_pos_ids);
+      if(m_comm_cache_count >= cap)
+      {
+         const int new_cap = (cap <= 0) ? 16 : (cap * 2);
+         ArrayResize(m_comm_pos_ids, new_cap);
+         ArrayResize(m_comm_pos_vols, new_cap);
+         ArrayResize(m_comm_pos_vals, new_cap);
+      }
+      m_comm_pos_ids[m_comm_cache_count]  = pos_id;
+      m_comm_pos_vols[m_comm_cache_count] = vol;
+      m_comm_pos_vals[m_comm_cache_count] = comm;
+      m_comm_cache_count++;
+      return comm;
+   }
+
+   void ScanSymbolMagicExposure(HedgeExposureSnapshot &snap)
    {
       snap.Reset();
       int total = PositionsTotal();
+      if(total <= 0)
+      {
+         m_comm_cache_count = 0;
+         return;
+      }
+
       double total_comm = 0.0;
       double total_vol  = 0.0;
 
-      long pos_ids[];
+      long   pos_ids[];
+      double pos_vols[];
+      ArrayResize(pos_ids, total);
+      ArrayResize(pos_vols, total);
       int  pos_id_count = 0;
 
       for(int i = total - 1; i >= 0; i--)
@@ -294,14 +345,18 @@ private:
 
          if(pos_id > 0)
          {
-            ArrayResize(pos_ids, pos_id_count + 1);
-            pos_ids[pos_id_count++] = pos_id;
+            pos_ids[pos_id_count]  = pos_id;
+            pos_vols[pos_id_count] = vol;
+            pos_id_count++;
          }
       }
 
+      if(pos_id_count == 0)
+         m_comm_cache_count = 0;
+
       for(int j = 0; j < pos_id_count; j++)
       {
-         double comm = CalcPositionDealCommission(pos_ids[j]);
+         double comm = GetCachedPositionCommission(pos_ids[j], pos_vols[j]);
          snap.net_floating_pnl += comm;
          total_comm += MathAbs(comm);
       }
@@ -314,15 +369,17 @@ private:
 public:
    CHedgeManager()
    {
-      m_magic_number = OB_DEFAULT_MAGIC_NUMBER;
+      m_magic_number     = OB_DEFAULT_MAGIC_NUMBER;
+      m_comm_cache_count = 0;
       m_config.Reset();
       m_last_eval.Reset();
    }
 
    void Init(const long magic_number, const HedgeConfig &cfg)
    {
-      m_magic_number = magic_number;
-      m_config       = cfg;
+      m_magic_number     = magic_number;
+      m_comm_cache_count = 0;
+      m_config           = cfg;
       m_config.Sanitize();
       m_last_eval.Reset();
       m_last_eval.status = (m_config.enabled ? STATUS_ACTIVE : STATUS_INACTIVE);

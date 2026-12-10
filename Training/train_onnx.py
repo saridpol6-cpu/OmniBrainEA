@@ -5,6 +5,7 @@ Matches Models/manifest.json schema v1.0.0 & Include/AI/Features.mqh exactly.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -23,6 +24,16 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: f.read(65536), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def load_csv_bars(m5_csv: Path, h1_csv: Path):
+    df_m5 = pd.read_csv(m5_csv)
+    df_h1 = pd.read_csv(h1_csv)
+    if len(df_m5) < 500 or len(df_h1) < 100:
+        raise RuntimeError(f"Insufficient CSV history (M5={len(df_m5)}, H1={len(df_h1)})")
+    df_m5["time"] = pd.to_datetime(df_m5["time"], unit="s") if pd.api.types.is_numeric_dtype(df_m5["time"]) else pd.to_datetime(df_m5["time"])
+    df_h1["time"] = pd.to_datetime(df_h1["time"], unit="s") if pd.api.types.is_numeric_dtype(df_h1["time"]) else pd.to_datetime(df_h1["time"])
+    return df_m5, df_h1
 
 
 def load_mt5_bars(symbol: str, bars_m5: int = 20000):
@@ -98,7 +109,7 @@ def build_market_24_features(df_m5: pd.DataFrame, df_h1: pd.DataFrame, point: fl
                            left_on="time", right_on="h1_time", direction="backward")
 
     feat = pd.DataFrame(index=df.index)
-    feat["ret_1"] = np.log(c / c.shift(1)) * c / atr
+    feat["ret_1"] = (c - c.shift(1)) / atr
     feat["ret_3"] = (c - c.shift(3)) / atr
     feat["ret_10"] = (c - c.shift(10)) / atr
     feat["close_ema20_atr"] = (c - ema20) / atr
@@ -148,8 +159,10 @@ def export_onnx(model, n_features: int, output_name: str, out_path: Path):
                 node.output[idx] = output_name
     onx.graph.output.remove(onx.graph.output[0])
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    with out_path.open("wb") as f:
+    tmp_path = out_path.with_suffix(".onnx.tmp")
+    with tmp_path.open("wb") as f:
         f.write(onx.SerializeToString())
+    os.replace(tmp_path, out_path)
 
     sess = ort.InferenceSession(str(out_path))
     dummy = np.zeros((1, n_features), dtype=np.float32)
@@ -184,29 +197,42 @@ def train_and_evaluate(X: np.ndarray, y: np.ndarray, expected_classes: int, name
     val_prob = clf.predict_proba(X_val)
     te_prob = clf.predict_proba(X_te)
     te_pred = clf.predict(X_te)
+    te_acc = accuracy_score(y_te, te_pred)
     print(f"\n=== {name} OOS Test Metrics (n={len(X_te)}) ===")
     print(f"Val LogLoss: {log_loss(y_val, val_prob, labels=list(range(expected_classes))):.4f}")
-    print(f"Test Acc: {accuracy_score(y_te, te_pred):.4f} | Test LogLoss: {log_loss(y_te, te_prob, labels=list(range(expected_classes))):.4f}")
+    print(f"Test Acc: {te_acc:.4f} | Test LogLoss: {log_loss(y_te, te_prob, labels=list(range(expected_classes))):.4f}")
     print(classification_report(y_te, te_pred, zero_division=0))
 
     export_onnx(clf, X.shape[1], out_name, out_path)
-    return sha256_file(out_path)
+    return sha256_file(out_path), float(te_acc)
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--symbol", default="XAUUSDm")
-    parser.add_argument("--point", type=float, default=0.001)
-    parser.add_argument("--bars", type=int, default=20000)
-    parser.add_argument("--horizon", type=int, default=6, help="Forward M5 bars for direction label")
-    args = parser.parse_args()
-
+def run_training(
+    symbol: str = "XAUUSDm",
+    point: float = 0.001,
+    bars: int = 20000,
+    horizon: int = 6,
+    from_csv: bool = False,
+    m5_csv: Path | None = None,
+    h1_csv: Path | None = None,
+    out_dir: Path | None = None,
+    manifest_path: Path | None = None,
+):
     root = Path(__file__).resolve().parent.parent
-    df_m5, df_h1 = load_mt5_bars(args.symbol, args.bars)
-    feat_24, atr = build_market_24_features(df_m5, df_h1, args.point)
+    out_dir = out_dir or (root / "Models")
+    manifest_path = manifest_path or (root / "Models/manifest.json")
+
+    if from_csv:
+        if m5_csv is None or h1_csv is None:
+            raise ValueError("--m5-csv and --h1-csv are required with --from-csv")
+        df_m5, df_h1 = load_csv_bars(m5_csv, h1_csv)
+    else:
+        df_m5, df_h1 = load_mt5_bars(symbol, bars)
+
+    feat_24, atr = build_market_24_features(df_m5, df_h1, point)
 
     # Strictly forward-looking labels (no leakage into features)
-    fwd_ret = (df_m5["close"].shift(-args.horizon) - df_m5["close"]) / atr
+    fwd_ret = (df_m5["close"].shift(-horizon) - df_m5["close"]) / atr
     y_dir = np.where(fwd_ret > 0.75, 0, np.where(fwd_ret < -0.75, 1, 2))  # 0=BUY,1=SELL,2=HOLD
 
     # Regime labels: 0=SIDEWAY,1=BULL,2=BEAR,3=HIGH_VOL,4=ABNORMAL
@@ -220,16 +246,49 @@ def main():
     y_dir = y_dir[valid.values]
     y_reg = y_reg[valid.values]
 
-    dir_sha = train_and_evaluate(X24, y_dir, 3, "Direction", "probabilities", root / "Models/ob_maat_direction_v1.onnx")
-    reg_sha = train_and_evaluate(X24, y_reg, 5, "Regime", "regime_probs", root / "Models/ob_maat_regime_v1.onnx")
+    dir_sha, dir_acc = train_and_evaluate(X24, y_dir, 3, "Direction", "probabilities", out_dir / "ob_maat_direction_v1.onnx")
+    reg_sha, reg_acc = train_and_evaluate(X24, y_reg, 5, "Regime", "regime_probs", out_dir / "ob_maat_regime_v1.onnx")
 
-    manifest_path = root / "Models/manifest.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    manifest["models_present"] = True
-    manifest["models"]["direction"]["sha256"] = dir_sha
-    manifest["models"]["regime"]["sha256"] = reg_sha
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-    print(f"\nUpdated {manifest_path} with real ONNX SHA-256 checksums.")
+    if manifest_path.exists():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["models_present"] = True
+        manifest["models"]["direction"]["sha256"] = dir_sha
+        manifest["models"]["regime"]["sha256"] = reg_sha
+        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        print(f"\nUpdated {manifest_path} with real ONNX SHA-256 checksums.")
+
+    return {
+        "dir_sha256": dir_sha,
+        "reg_sha256": reg_sha,
+        "dir_acc": dir_acc,
+        "reg_acc": reg_acc,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--symbol", default="XAUUSDm")
+    parser.add_argument("--point", type=float, default=0.001)
+    parser.add_argument("--bars", type=int, default=20000)
+    parser.add_argument("--horizon", type=int, default=6, help="Forward M5 bars for direction label")
+    parser.add_argument("--from-csv", action="store_true", help="Train from MT5-exported CSVs instead of MetaTrader5 package")
+    parser.add_argument("--m5-csv", type=Path, default=None)
+    parser.add_argument("--h1-csv", type=Path, default=None)
+    parser.add_argument("--out-dir", type=Path, default=None)
+    parser.add_argument("--manifest-path", type=Path, default=None)
+    args = parser.parse_args()
+
+    run_training(
+        symbol=args.symbol,
+        point=args.point,
+        bars=args.bars,
+        horizon=args.horizon,
+        from_csv=args.from_csv,
+        m5_csv=args.m5_csv,
+        h1_csv=args.h1_csv,
+        out_dir=args.out_dir,
+        manifest_path=args.manifest_path,
+    )
 
 
 if __name__ == "__main__":

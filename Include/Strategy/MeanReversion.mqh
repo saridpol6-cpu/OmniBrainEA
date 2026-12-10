@@ -15,6 +15,14 @@ private:
    int             m_bands_handle;
    int             m_atr_handle;
 
+   datetime        m_cached_bar_time;
+   bool            m_cache_valid;
+   MqlRates        m_rates[];
+   double          m_bb_mid[];
+   double          m_bb_upper[];
+   double          m_bb_lower[];
+   double          m_atr_b[];
+
    void ReleaseHandles()
    {
       if(m_bands_handle != INVALID_HANDLE) { IndicatorRelease(m_bands_handle); m_bands_handle = INVALID_HANDLE; }
@@ -24,9 +32,11 @@ private:
 public:
    CMeanReversionStrategy()
    {
-      m_tf           = PERIOD_M15;
-      m_bands_handle = INVALID_HANDLE;
-      m_atr_handle   = INVALID_HANDLE;
+      m_tf              = PERIOD_M15;
+      m_bands_handle    = INVALID_HANDLE;
+      m_atr_handle      = INVALID_HANDLE;
+      m_cached_bar_time = 0;
+      m_cache_valid     = false;
    }
 
    ~CMeanReversionStrategy()
@@ -53,6 +63,8 @@ public:
    void Deinit()
    {
       ReleaseHandles();
+      m_cached_bar_time = 0;
+      m_cache_valid     = false;
    }
 
    bool Evaluate(const SymbolSpecInfo &spec,
@@ -73,46 +85,55 @@ public:
       if(regime.regime != REGIME_SIDEWAY || regime.adx_value >= 22.0 || regime.range_compression_ratio > 1.25)
          return false;
 
-      if(Bars(_Symbol, m_tf) < 30 ||
-         BarsCalculated(m_bands_handle) < 30 ||
-         BarsCalculated(m_atr_handle) < 30)
+      const datetime cur_bar = iTime(_Symbol, m_tf, 0);
+      if(!m_cache_valid || cur_bar <= 0 || cur_bar != m_cached_bar_time)
       {
-         return false;
+         m_cache_valid = false;
+         if(Bars(_Symbol, m_tf) < 30 ||
+            BarsCalculated(m_bands_handle) < 30 ||
+            BarsCalculated(m_atr_handle) < 30)
+         {
+            return false;
+         }
+
+         ArraySetAsSeries(m_rates, true);
+         ArraySetAsSeries(m_bb_mid, true);
+         ArraySetAsSeries(m_bb_upper, true);
+         ArraySetAsSeries(m_bb_lower, true);
+         ArraySetAsSeries(m_atr_b, true);
+
+         if(CopyRates(_Symbol, m_tf, 0, 10, m_rates) < 10)        return false;
+         if(CopyBuffer(m_bands_handle, 0, 0, 5, m_bb_mid) < 5)     return false;
+         if(CopyBuffer(m_bands_handle, 1, 0, 5, m_bb_upper) < 5)   return false;
+         if(CopyBuffer(m_bands_handle, 2, 0, 5, m_bb_lower) < 5)   return false;
+         if(CopyBuffer(m_atr_handle, 0, 0, 5, m_atr_b) < 5)        return false;
+
+         if(cur_bar > 0)
+         {
+            m_cached_bar_time = cur_bar;
+            m_cache_valid     = true;
+         }
       }
 
-      MqlRates rates[];
-      double bb_mid[], bb_upper[], bb_lower[], atr_b[];
-      ArraySetAsSeries(rates, true);
-      ArraySetAsSeries(bb_mid, true);
-      ArraySetAsSeries(bb_upper, true);
-      ArraySetAsSeries(bb_lower, true);
-      ArraySetAsSeries(atr_b, true);
-
-      if(CopyRates(_Symbol, m_tf, 0, 10, rates) < 10)    return false;
-      if(CopyBuffer(m_bands_handle, 0, 0, 5, bb_mid) < 5)   return false;
-      if(CopyBuffer(m_bands_handle, 1, 0, 5, bb_upper) < 5) return false;
-      if(CopyBuffer(m_bands_handle, 2, 0, 5, bb_lower) < 5) return false;
-      if(CopyBuffer(m_atr_handle, 0, 0, 5, atr_b) < 5)      return false;
-
-      const double atr = atr_b[1];
+      const double atr = m_atr_b[1];
       if(atr <= 0.0)
          return false;
 
-      const double band_width = bb_upper[1] - bb_lower[1];
+      const double band_width = m_bb_upper[1] - m_bb_lower[1];
       if(band_width < 1.5 * atr)
          return false;
 
       const double sl_mult = MathMax(1.0, profile.default_sl_atr_mult);
 
       // BUY fade at lower band with rejection close back inside
-      const bool touched_lower = (rates[1].low <= bb_lower[1] || rates[2].low <= bb_lower[2]);
-      const bool bull_reject   = (rates[1].close > bb_lower[1] && rates[1].close > rates[1].open && rates[1].close < bb_mid[1]);
+      const bool touched_lower = (m_rates[1].low <= m_bb_lower[1] || m_rates[2].low <= m_bb_lower[2]);
+      const bool bull_reject   = (m_rates[1].close > m_bb_lower[1] && m_rates[1].close > m_rates[1].open && m_rates[1].close < m_bb_mid[1]);
       if(touched_lower && bull_reject)
       {
          const double entry = ask;
-         const double extreme_low = MathMin(rates[1].low, rates[2].low);
+         const double extreme_low = MathMin(m_rates[1].low, m_rates[2].low);
          const double sl = NormalizeDouble(MathMin(entry - sl_mult * atr, extreme_low - 0.5 * atr), spec.digits);
-         const double tp = NormalizeDouble(bb_mid[1], spec.digits);
+         const double tp = NormalizeDouble(m_bb_mid[1], spec.digits);
          const double risk = entry - sl;
          if(risk <= spec.point || tp <= entry)
             return false;
@@ -130,20 +151,20 @@ public:
          out.score         = 63.0 + MathMin(12.0, (22.0 - regime.adx_value) * 0.8) + MathMin(6.0, (exp_r - 1.2) * 5.0);
          out.rationale     = StringFormat("Validated SIDEWAY range (ADX=%.1f); lower BB rejection toward mid", regime.adx_value);
          out.invalidation  = StringFormat("Close below %.5f (range breakdown)", sl);
-         out.bar_time      = rates[1].time;
+         out.bar_time      = m_rates[1].time;
          out.is_valid      = true;
          return true;
       }
 
       // SELL fade at upper band with rejection close back inside
-      const bool touched_upper = (rates[1].high >= bb_upper[1] || rates[2].high >= bb_upper[2]);
-      const bool bear_reject   = (rates[1].close < bb_upper[1] && rates[1].close < rates[1].open && rates[1].close > bb_mid[1]);
+      const bool touched_upper = (m_rates[1].high >= m_bb_upper[1] || m_rates[2].high >= m_bb_upper[2]);
+      const bool bear_reject   = (m_rates[1].close < m_bb_upper[1] && m_rates[1].close < m_rates[1].open && m_rates[1].close > m_bb_mid[1]);
       if(touched_upper && bear_reject)
       {
          const double entry = bid;
-         const double extreme_high = MathMax(rates[1].high, rates[2].high);
+         const double extreme_high = MathMax(m_rates[1].high, m_rates[2].high);
          const double sl = NormalizeDouble(MathMax(entry + sl_mult * atr, extreme_high + 0.5 * atr), spec.digits);
-         const double tp = NormalizeDouble(bb_mid[1], spec.digits);
+         const double tp = NormalizeDouble(m_bb_mid[1], spec.digits);
          const double risk = sl - entry;
          if(risk <= spec.point || tp >= entry)
             return false;
@@ -161,7 +182,7 @@ public:
          out.score         = 63.0 + MathMin(12.0, (22.0 - regime.adx_value) * 0.8) + MathMin(6.0, (exp_r - 1.2) * 5.0);
          out.rationale     = StringFormat("Validated SIDEWAY range (ADX=%.1f); upper BB rejection toward mid", regime.adx_value);
          out.invalidation  = StringFormat("Close above %.5f (range breakout)", sl);
-         out.bar_time      = rates[1].time;
+         out.bar_time      = m_rates[1].time;
          out.is_valid      = true;
          return true;
       }

@@ -53,12 +53,21 @@ private:
 
    bool               ResolveFileLocation(const string rel_path, int &common_flag) const
    {
-      if(FileIsExist(rel_path, 0))
+      bool has_local  = FileIsExist(rel_path, 0);
+      bool has_common = FileIsExist(rel_path, FILE_COMMON);
+      if(has_local && has_common)
+      {
+         long t_local  = (long)FileGetInteger(rel_path, FILE_MODIFY_DATE, false);
+         long t_common = (long)FileGetInteger(rel_path, FILE_MODIFY_DATE, true);
+         common_flag   = (t_common > t_local) ? FILE_COMMON : 0;
+         return true;
+      }
+      if(has_local)
       {
          common_flag = 0;
          return true;
       }
-      if(FileIsExist(rel_path, FILE_COMMON))
+      if(has_common)
       {
          common_flag = FILE_COMMON;
          return true;

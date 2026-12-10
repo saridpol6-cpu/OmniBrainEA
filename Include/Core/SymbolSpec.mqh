@@ -20,8 +20,15 @@ public:
       m_spec.symbol = _Symbol;
    }
 
-   bool Refresh()
+   bool Refresh(const bool force = false)
    {
+      if(!force && m_spec.is_valid && m_spec.last_refresh > 0)
+      {
+         const datetime now = TimeCurrent();
+         if(now >= m_spec.last_refresh && (now - m_spec.last_refresh) < 5)
+            return true;
+      }
+
       m_spec.symbol           = _Symbol;
       m_spec.digits           = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
       m_spec.point            = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
@@ -57,6 +64,27 @@ public:
    bool GetCurrentTick(MqlTick &tick) const
    {
       return SymbolInfoTick(_Symbol, tick);
+   }
+
+   bool GetTickMetrics(MqlTick &tick, double &out_spread_points, int &out_quote_age_sec) const
+   {
+      if(!SymbolInfoTick(_Symbol, tick))
+      {
+         out_spread_points = 0.0;
+         out_quote_age_sec = 999999;
+         return false;
+      }
+      out_spread_points = (m_spec.point > 0.0) ? ((tick.ask - tick.bid) / m_spec.point) : 0.0;
+      if(tick.time <= 0)
+      {
+         out_quote_age_sec = 999999;
+      }
+      else
+      {
+         const long age = (long)(TimeCurrent() - tick.time);
+         out_quote_age_sec = (age < 0) ? 0 : (int)age;
+      }
+      return true;
    }
 
    double GetSpreadPoints() const

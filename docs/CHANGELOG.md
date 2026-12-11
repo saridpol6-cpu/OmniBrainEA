@@ -1,4 +1,12 @@
-# Changelog — OmniBrainEA v2.0.0-rc2
+# Changelog — OmniBrainEA v2.0.0-rc3
+
+## [2.0.0-rc3] - 2026-12-11 (`v2.0-dev`)
+
+### Changed & Fixed (Native MQL5 `OBM2` Inference — Zero ONNX Runtime)
+- **Architecture Decision (`docs/AI_DEPLOYMENT_ADR.md`, `docs/MODEL_FEATURE_CONTRACT.md`):** Approved **Option C (Compact Binary `.obm` Flat-Array Format + Pure MQL5 Interpreter)** and formalized the 24-feature contract (`market_24`) and `recovery_32`.
+- **Zero ONNX Runtime in Production EA (`Include/AI/ONNX.mqh`, `Direction.mqh`, `Regime.mqh`, `Recovery.mqh`):** Removed ALL `OnnxCreate`/`OnnxRun`/`OnnxRelease`/`OnnxGet*`/`OnnxSet*` calls (`0` occurrences across `Include/` and `OmniBrain_*.mq5`). Replaced with pure-MQL5 `OBM2` flat-array tree interpreter (`OB_OBM_MAX_DEPTH = 256`, zero per-bar heap allocations, `CryptEncode(CRYPT_HASH_SHA256)` + `Models/manifest.json` + exact byte-size + node-bounds validation).
+- **Offline `OBM2` Exporter (`Training/train_onnx.py`, `Training/make_asset_ea.py`, `Models/`):** Added `export_obm()` & `eval_obm_bytes()` with `max_err < 1e-4` round-trip parity verification (`2.39e-09` direction, `2.57e-09` regime). Generated `Models/ob_maat_direction_v2.obm` (`923,144 B`) and `Models/ob_maat_regime_v2.obm` (`234,584 B`), updated `Models/manifest.json` (`manifest_version: "2.0.0"`), and updated `#property tester_file` to `_v2.obm`.
+- **QA & Compilation (`Tests/`, `OmniBrain_MAAT.ex5`, `OmniBrain_BTC.ex5`):** Updated `Tests/test_ai_pipeline.py` (zero-`onnxruntime`), `Tests/Test_Recovery_And_ONNX.mq5`, `Tests/Test_V2_Defects_And_Perf.mq5`, and `Tests/QA_Report.md`; compiled all 7 `.mq5` targets (`0 errors, 0 warnings`).
 
 ## [2.0.0-rc2] - 2026-12-10 (`v2.0-dev`)
 

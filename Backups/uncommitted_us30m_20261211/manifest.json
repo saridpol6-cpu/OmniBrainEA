@@ -1,0 +1,623 @@
+{
+  "manifest_version": "1.0.0",
+  "system": "OB-MAAT",
+  "feature_schema_version": "1.0.0",
+  "models_present": true,
+  "note": "Bundled generic and BTCUSDm ONNX models match schema v1.0.0. calibration_BTCUSDm.json and ob_maat_recovery_v1.onnx are not yet generated (requires live MT5 bar/recovery export via train_watcher.py).",
+  "feature_schemas": {
+    "market_24": {
+      "dimension": 24,
+      "dtype": "float32",
+      "normalization": "zscore_clipped",
+      "clip_min": -5.0,
+      "clip_max": 5.0,
+      "features": [
+        {
+          "index": 0,
+          "name": "ret_1",
+          "desc": "1-bar log return / ATR ratio"
+        },
+        {
+          "index": 1,
+          "name": "ret_3",
+          "desc": "3-bar return / ATR ratio"
+        },
+        {
+          "index": 2,
+          "name": "ret_10",
+          "desc": "10-bar return / ATR ratio"
+        },
+        {
+          "index": 3,
+          "name": "close_ema20_atr",
+          "desc": "(Close - EMA20) / ATR"
+        },
+        {
+          "index": 4,
+          "name": "close_ema50_atr",
+          "desc": "(Close - EMA50) / ATR"
+        },
+        {
+          "index": 5,
+          "name": "close_ema200_atr",
+          "desc": "(Close - EMA200) / ATR"
+        },
+        {
+          "index": 6,
+          "name": "ema20_ema50_atr",
+          "desc": "(EMA20 - EMA50) / ATR"
+        },
+        {
+          "index": 7,
+          "name": "ema20_slope_atr",
+          "desc": "(EMA20[1] - EMA20[4]) / (3 * ATR)"
+        },
+        {
+          "index": 8,
+          "name": "rsi_14_norm",
+          "desc": "(RSI14 - 50) / 25"
+        },
+        {
+          "index": 9,
+          "name": "adx_14_norm",
+          "desc": "(ADX14 - 25) / 15"
+        },
+        {
+          "index": 10,
+          "name": "di_diff_norm",
+          "desc": "(DI+ - DI-) / 50"
+        },
+        {
+          "index": 11,
+          "name": "atr_rel_ratio",
+          "desc": "(ATR14 / Close) normalized"
+        },
+        {
+          "index": 12,
+          "name": "atr_expansion",
+          "desc": "ATR14 / mean(ATR14, 20) - 1"
+        },
+        {
+          "index": 13,
+          "name": "bb_width_norm",
+          "desc": "(BB_Upper - BB_Lower) / Close * 100"
+        },
+        {
+          "index": 14,
+          "name": "bb_pos",
+          "desc": "(Close - BB_Mid) / (0.5 * (BB_Upper - BB_Lower))"
+        },
+        {
+          "index": 15,
+          "name": "range_compression",
+          "desc": "Current bar range / ATR14 - 1"
+        },
+        {
+          "index": 16,
+          "name": "body_ratio",
+          "desc": "(Close - Open) / max(High - Low, Point)"
+        },
+        {
+          "index": 17,
+          "name": "upper_wick_ratio",
+          "desc": "(High - max(Open, Close)) / max(High - Low, Point)"
+        },
+        {
+          "index": 18,
+          "name": "lower_wick_ratio",
+          "desc": "(min(Open, Close) - Low) / max(High - Low, Point)"
+        },
+        {
+          "index": 19,
+          "name": "spread_atr_ratio",
+          "desc": "Spread / ATR14"
+        },
+        {
+          "index": 20,
+          "name": "tick_vol_ratio",
+          "desc": "TickVolume[1] / mean(TickVolume, 20) - 1"
+        },
+        {
+          "index": 21,
+          "name": "h1_trend_bias",
+          "desc": "sign/scaled (H1 EMA20 - H1 EMA50) / H1 ATR"
+        },
+        {
+          "index": 22,
+          "name": "hour_sin",
+          "desc": "sin(2 * pi * hour / 24)"
+        },
+        {
+          "index": 23,
+          "name": "hour_cos",
+          "desc": "cos(2 * pi * hour / 24)"
+        }
+      ]
+    },
+    "recovery_32": {
+      "dimension": 32,
+      "dtype": "float32",
+      "normalization": "zscore_clipped",
+      "clip_min": -5.0,
+      "clip_max": 5.0,
+      "extends": "market_24",
+      "context_features": [
+        {
+          "index": 24,
+          "name": "has_position",
+          "desc": "1.0 if total_count > 0 else 0.0"
+        },
+        {
+          "index": 25,
+          "name": "net_direction",
+          "desc": "+1.0 net long, -1.0 net short, 0.0 flat"
+        },
+        {
+          "index": 26,
+          "name": "total_volume_norm",
+          "desc": "min(total_volume / 1.0, 5.0)"
+        },
+        {
+          "index": 27,
+          "name": "grid_levels_norm",
+          "desc": "grid_levels / 5.0"
+        },
+        {
+          "index": 28,
+          "name": "hedge_active",
+          "desc": "1.0 if hedge_active else 0.0"
+        },
+        {
+          "index": 29,
+          "name": "basket_pnl_pct",
+          "desc": "net_floating_pnl / max(equity, 1.0) * 100.0"
+        },
+        {
+          "index": 30,
+          "name": "basket_dd_pct",
+          "desc": "basket_dd_pct / 10.0"
+        },
+        {
+          "index": 31,
+          "name": "margin_level_norm",
+          "desc": "min(margin_level / 1000.0, 5.0)"
+        }
+      ]
+    }
+  },
+  "models": {
+    "direction": {
+      "file": "Models/ob_maat_direction_v1.onnx",
+      "version": "1.0.0",
+      "sha256": "f0297faf5f7446f859173012210a5605af6f26c5c66de3f9195578a295395acf",
+      "required": true,
+      "input_name": "features",
+      "input_shape": [
+        1,
+        24
+      ],
+      "input_dtype": "ONNX_TYPE_FLOAT",
+      "output_name": "probabilities",
+      "output_shape": [
+        1,
+        3
+      ],
+      "output_dtype": "ONNX_TYPE_FLOAT",
+      "labels": [
+        "BUY",
+        "SELL",
+        "HOLD"
+      ]
+    },
+    "regime": {
+      "file": "Models/ob_maat_regime_v1.onnx",
+      "version": "1.0.0",
+      "sha256": "cebe79a1eb1fde2e5063245d4d4fae1ae410efeab4d9bb5e90664935018a000e",
+      "required": false,
+      "input_name": "features",
+      "input_shape": [
+        1,
+        24
+      ],
+      "input_dtype": "ONNX_TYPE_FLOAT",
+      "output_name": "regime_probs",
+      "output_shape": [
+        1,
+        5
+      ],
+      "output_dtype": "ONNX_TYPE_FLOAT",
+      "labels": [
+        "SIDEWAY",
+        "BULL_TREND",
+        "BEAR_TREND",
+        "HIGH_VOLATILITY",
+        "ABNORMAL"
+      ]
+    },
+    "recovery": {
+      "file": "Models/ob_maat_recovery_v1.onnx",
+      "version": "1.0.0",
+      "sha256": "",
+      "required": false,
+      "input_name": "features",
+      "input_shape": [
+        1,
+        32
+      ],
+      "input_dtype": "ONNX_TYPE_FLOAT",
+      "output_name": "recovery_probs",
+      "output_shape": [
+        1,
+        5
+      ],
+      "output_dtype": "ONNX_TYPE_FLOAT",
+      "labels": [
+        "HOLD",
+        "REDUCE",
+        "GRID",
+        "HEDGE",
+        "EXIT"
+      ]
+    }
+  },
+  "symbol_models": {
+    "BTCUSDm": {
+      "symbol": "BTCUSDm",
+      "calibration_file": "Models/calibration_BTCUSDm.json",
+      "direction": {
+        "file": "Models/ob_maat_direction_BTCUSDm_v1.onnx",
+        "version": "1.0.0",
+        "sha256": "6c22fa491355d8ff073eb5aa759087bac3ff2f5c266625d9486a120307457dfd",
+        "temperature": 1.22,
+        "metrics": {
+          "model_type": "rf",
+          "test_acc": 0.3607547169811321,
+          "test_acc_raw": 0.3607547169811321,
+          "test_precision_macro": 0.3309026823170163,
+          "test_recall_macro": 0.3330308060392189,
+          "test_f1_macro": 0.2647815765129513,
+          "test_log_loss": 1.1026911532770836,
+          "prior_log_loss": 1.0977890174078035,
+          "test_brier": 0.6691236425784202,
+          "test_ece": 0.020560406300470985,
+          "val_log_loss": 1.0909640311858388,
+          "majority_baseline_acc": 0.3708176100628931,
+          "test_class_counts": [
+            1171,
+            1330,
+            1474
+          ],
+          "trading": {
+            "trades": 33,
+            "win_rate": 0.36363636363636365,
+            "expectancy_r": 0.05229099234951484,
+            "net_profit_r": 1.72560274753399,
+            "max_dd_r": 15.593026840293016,
+            "profit_factor": 1.0919907493985357
+          },
+          "wfv_folds": [
+            {
+              "fold": 1,
+              "n_train": 7967,
+              "n_val": 1461,
+              "n_test": 1479,
+              "acc": 0.3793103448275862,
+              "precision_macro": 0.35113129580872676,
+              "recall_macro": 0.3342140933592835,
+              "f1_macro": 0.32696500341639667,
+              "log_loss": 1.092095202905177,
+              "brier": 0.6623633132052051,
+              "ece": 0.026682578355853137,
+              "temperature": 4.0,
+              "trading": {
+                "trades": 0,
+                "win_rate": 0.0,
+                "expectancy_r": 0.0,
+                "net_profit_r": 0.0,
+                "max_dd_r": 0.0,
+                "profit_factor": 0.0
+              }
+            },
+            {
+              "fold": 2,
+              "n_train": 10961,
+              "n_val": 1461,
+              "n_test": 1479,
+              "acc": 0.4070317782285328,
+              "precision_macro": 0.3303598260554524,
+              "recall_macro": 0.34071401192128153,
+              "f1_macro": 0.2923350879068664,
+              "log_loss": 1.086444607881916,
+              "brier": 0.6582738973830694,
+              "ece": 0.041174840735777284,
+              "temperature": 1.54,
+              "trading": {
+                "trades": 4,
+                "win_rate": 0.0,
+                "expectancy_r": -0.3418790798167724,
+                "net_profit_r": -1.3675163192670896,
+                "max_dd_r": 1.3675163192670896,
+                "profit_factor": 0.0
+              }
+            },
+            {
+              "fold": 3,
+              "n_train": 13955,
+              "n_val": 1461,
+              "n_test": 1479,
+              "acc": 0.4117647058823529,
+              "precision_macro": 0.39006477080531593,
+              "recall_macro": 0.34438857383670857,
+              "f1_macro": 0.26580235707206906,
+              "log_loss": 1.0866313430713717,
+              "brier": 0.6580626873090853,
+              "ece": 0.029523123910848503,
+              "temperature": 1.06,
+              "trading": {
+                "trades": 0,
+                "win_rate": 0.0,
+                "expectancy_r": 0.0,
+                "net_profit_r": 0.0,
+                "max_dd_r": 0.0,
+                "profit_factor": 0.0
+              }
+            }
+          ],
+          "quality_gate_passed": true
+        }
+      },
+      "regime": {
+        "file": "Models/ob_maat_regime_BTCUSDm_v1.onnx",
+        "version": "1.0.0",
+        "sha256": "36dacc1a07b2baf4f9c783be02234a3ebc8052aba200b88803cc183f7014a960",
+        "temperature": 1.0,
+        "metrics": {
+          "model_type": "rf",
+          "test_acc": 0.5718238993710691,
+          "test_acc_raw": 0.5718238993710691,
+          "test_precision_macro": 0.17707438747158372,
+          "test_recall_macro": 0.20066313252086396,
+          "test_f1_macro": 0.1481749996783725,
+          "test_log_loss": 1.209537724272507,
+          "prior_log_loss": 1.2151123766613885,
+          "test_brier": 0.6143437302246093,
+          "test_ece": 0.06968316906975924,
+          "val_log_loss": 1.1006789888963175,
+          "majority_baseline_acc": 0.5725786163522013,
+          "test_class_counts": [
+            2276,
+            405,
+            474,
+            88,
+            732
+          ],
+          "trading": {},
+          "wfv_folds": [
+            {
+              "fold": 1,
+              "n_train": 7967,
+              "n_val": 1461,
+              "n_test": 1479,
+              "acc": 0.6558485463150777,
+              "precision_macro": 0.24387388926862613,
+              "recall_macro": 0.209375,
+              "f1_macro": 0.17588855039350088,
+              "log_loss": 1.0431932096680367,
+              "brier": 0.5134865379576328,
+              "ece": 0.037640065926908536,
+              "temperature": 0.94
+            },
+            {
+              "fold": 2,
+              "n_train": 10961,
+              "n_val": 1461,
+              "n_test": 1479,
+              "acc": 0.6260987153482083,
+              "precision_macro": 0.3251691474966171,
+              "recall_macro": 0.20096153846153847,
+              "f1_macro": 0.15588807451610526,
+              "log_loss": 1.1078536948401383,
+              "brier": 0.562023781016072,
+              "ece": 0.04586425415254462,
+              "temperature": 0.96
+            },
+            {
+              "fold": 3,
+              "n_train": 13955,
+              "n_val": 1461,
+              "n_test": 1479,
+              "acc": 0.6132521974306964,
+              "precision_macro": 0.1603169651213577,
+              "recall_macro": 0.19992054258066347,
+              "f1_macro": 0.15764655474397613,
+              "log_loss": 1.1097770175930288,
+              "brier": 0.5653927784524051,
+              "ece": 0.07229894432970886,
+              "temperature": 0.96
+            }
+          ],
+          "quality_gate_passed": true
+        }
+      }
+    },
+    "US30m": {
+      "symbol": "US30m",
+      "calibration_file": "Models/calibration_US30m.json",
+      "direction": {
+        "file": "Models/ob_maat_direction_US30m_v1.onnx",
+        "version": "1.0.0",
+        "sha256": "06f9d9c632a2f49ad930ed3d668953a89b3df8beb58ef0a7e95318f202ac29c0",
+        "temperature": 0.86,
+        "metrics": {
+          "model_type": "rf",
+          "test_acc": 0.4345215032932972,
+          "test_acc_raw": 0.4345215032932972,
+          "test_precision_macro": 0.3347142954770293,
+          "test_recall_macro": 0.3389138947333643,
+          "test_f1_macro": 0.2682018628183311,
+          "test_log_loss": 1.0766649283175895,
+          "prior_log_loss": 1.0799335378230372,
+          "test_brier": 0.6506974248726689,
+          "test_ece": 0.022005764616753524,
+          "val_log_loss": 1.0738798855391978,
+          "majority_baseline_acc": 0.4476946919798528,
+          "test_class_counts": [
+            1342,
+            1509,
+            2311
+          ],
+          "trading": {
+            "trades": 25,
+            "win_rate": 0.32,
+            "expectancy_r": -0.1788303690951009,
+            "net_profit_r": -4.470759227377522,
+            "max_dd_r": 12.470759227377522,
+            "profit_factor": 0.72334718161622
+          },
+          "wfv_folds": [
+            {
+              "fold": 1,
+              "n_train": 10341,
+              "n_val": 1922,
+              "n_test": 1928,
+              "acc": 0.48858921161825725,
+              "precision_macro": 0.33948113745110414,
+              "recall_macro": 0.3430787576482115,
+              "f1_macro": 0.2679948618712035,
+              "log_loss": 1.0445126490417216,
+              "brier": 0.6283751585462221,
+              "ece": 0.037982533367196314,
+              "temperature": 0.94,
+              "trading": {
+                "trades": 23,
+                "win_rate": 0.5652173913043478,
+                "expectancy_r": 0.6956521739130435,
+                "net_profit_r": 16.0,
+                "max_dd_r": 9.0,
+                "profit_factor": 2.6
+              }
+            },
+            {
+              "fold": 2,
+              "n_train": 14221,
+              "n_val": 1922,
+              "n_test": 1928,
+              "acc": 0.48132780082987553,
+              "precision_macro": 0.39848584163607764,
+              "recall_macro": 0.3344692387491693,
+              "f1_macro": 0.22554132388087142,
+              "log_loss": 1.055706903869896,
+              "brier": 0.6369382692630253,
+              "ece": 0.048116576660798535,
+              "temperature": 1.02,
+              "trading": {
+                "trades": 0,
+                "win_rate": 0.0,
+                "expectancy_r": 0.0,
+                "net_profit_r": 0.0,
+                "max_dd_r": 0.0,
+                "profit_factor": 0.0
+              }
+            },
+            {
+              "fold": 3,
+              "n_train": 18101,
+              "n_val": 1922,
+              "n_test": 1928,
+              "acc": 0.4507261410788382,
+              "precision_macro": 0.4096510928321783,
+              "recall_macro": 0.3416900258073337,
+              "f1_macro": 0.23560648744358403,
+              "log_loss": 1.076247544832993,
+              "brier": 0.6511235278732576,
+              "ece": 0.060614424820434366,
+              "temperature": 1.52,
+              "trading": {
+                "trades": 0,
+                "win_rate": 0.0,
+                "expectancy_r": 0.0,
+                "net_profit_r": 0.0,
+                "max_dd_r": 0.0,
+                "profit_factor": 0.0
+              }
+            }
+          ],
+          "quality_gate_passed": true
+        }
+      },
+      "regime": {
+        "file": "Models/ob_maat_regime_US30m_v1.onnx",
+        "version": "1.0.0",
+        "sha256": "32e1df0e1eb54ec557bf1367c28304d1887822d7143ff65baa155fa654c97d1a",
+        "temperature": 1.06,
+        "metrics": {
+          "model_type": "rf",
+          "test_acc": 0.5451375435877567,
+          "test_acc_raw": 0.5451375435877567,
+          "test_precision_macro": 0.17160251080268246,
+          "test_recall_macro": 0.23615038971471614,
+          "test_f1_macro": 0.19274934405369187,
+          "test_log_loss": 1.2531930761294652,
+          "prior_log_loss": 1.2931187577831786,
+          "test_brier": 0.6304969759736647,
+          "test_ece": 0.03454144347542487,
+          "val_log_loss": 1.2695014620057927,
+          "majority_baseline_acc": 0.5538550949244478,
+          "test_class_counts": [
+            2859,
+            762,
+            791,
+            359,
+            391
+          ],
+          "trading": {},
+          "wfv_folds": [
+            {
+              "fold": 1,
+              "n_train": 10341,
+              "n_val": 1922,
+              "n_test": 1928,
+              "acc": 0.5316390041493776,
+              "precision_macro": 0.22434968539158798,
+              "recall_macro": 0.2600881139318343,
+              "f1_macro": 0.22042245219893566,
+              "log_loss": 1.217074427856619,
+              "brier": 0.6216280510254399,
+              "ece": 0.048683502960052735,
+              "temperature": 1.06
+            },
+            {
+              "fold": 2,
+              "n_train": 14221,
+              "n_val": 1922,
+              "n_test": 1928,
+              "acc": 0.5337136929460581,
+              "precision_macro": 0.30456487138075505,
+              "recall_macro": 0.254933463851114,
+              "f1_macro": 0.2248601226905683,
+              "log_loss": 1.2446388396067387,
+              "brier": 0.6333406174271798,
+              "ece": 0.01895212369646459,
+              "temperature": 1.02
+            },
+            {
+              "fold": 3,
+              "n_train": 18101,
+              "n_val": 1922,
+              "n_test": 1928,
+              "acc": 0.5637966804979253,
+              "precision_macro": 0.17731170505667007,
+              "recall_macro": 0.23151725782820537,
+              "f1_macro": 0.1912258091833143,
+              "log_loss": 1.2379712797028324,
+              "brier": 0.6249948470579627,
+              "ece": 0.059476811321787545,
+              "temperature": 1.04
+            }
+          ],
+          "quality_gate_passed": true
+        }
+      }
+    }
+  }
+}

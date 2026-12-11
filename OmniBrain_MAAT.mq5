@@ -23,8 +23,8 @@
 #property copyright "OB-MAAT"
 #property version   "1.60"
 #property strict
-#property tester_file "Models\\ob_maat_direction_v1.onnx"
-#property tester_file "Models\\ob_maat_regime_v1.onnx"
+#property tester_file "Models\\ob_maat_direction_v2.obm"
+#property tester_file "Models\\ob_maat_regime_v2.obm"
 #property tester_file "Models\\manifest.json"
 #property tester_file "Models\\calibration.json"
 
@@ -3079,12 +3079,26 @@ public:
 //+------------------------------------------------------------------+
 //|                                                         ONNX.mqh |
 //|                         OB-MAAT (OmniBrain Multi-Asset Trader)   |
-//|      Local MT5 ONNX Runtime Loader, Validator & Inference        |
+//|   Native MQL5 Binary Model (.obm OBM2) Loader & Inference Engine |
+//|   (Zero ONNX Runtime / Zero Python Service Dependency)           |
 //+------------------------------------------------------------------+
 
 
+#define OB_OBM_HEADER_BYTES   24
+#define OB_OBM_MAX_FILE_BYTES (25 * 1024 * 1024)
+#define OB_OBM_MAX_TREES      2000
+#define OB_OBM_MAX_NODES      500000
+#define OB_OBM_MAX_DEPTH      256
+
+union _OBMBytes32
+{
+   uint  u;
+   int   i;
+   float f;
+};
+
 //+------------------------------------------------------------------+
-//| ONNX Model Specification & Validation Contract                   |
+//| Model Specification & Validation Contract                        |
 //+------------------------------------------------------------------+
 struct ONNXModelSpec
 {
@@ -3102,7 +3116,7 @@ struct ONNXModelSpec
    {
       model_key       = "";
       file_path       = "";
-      version         = "1.0.0";
+      version         = "2.0.0";
       expected_sha256 = "";
       input_name      = "features";
       output_name     = "probabilities";
@@ -3113,18 +3127,60 @@ struct ONNXModelSpec
 };
 
 //+------------------------------------------------------------------+
-//| Local MT5 ONNX Model Runner (No WebRequest / No External API)    |
+//| Native Pure-MQL5 OBM2 Model Runner (Zero External Runtime)       |
 //+------------------------------------------------------------------+
 class CONNXModelRunner
 {
 private:
    ONNXModelSpec      m_spec;
-   long               m_handle;
+   bool               m_loaded;
    ENUM_SYSTEM_STATUS m_status;
    string             m_last_error;
    double             m_last_inference_ms;
    datetime           m_last_inference_at;
    string             m_computed_sha256;
+
+   // OBM2 flat model state
+   int                m_n_features;
+   int                m_n_classes;
+   int                m_n_trees;
+   int                m_total_nodes;
+   double             m_model_temperature;
+   double             m_scaler_mean[];
+   double             m_scaler_scale[];
+   int                m_tree_offsets[];
+   int                m_node_left[];
+   int                m_node_right[];
+   int                m_node_feat[];
+   float              m_node_thresh[];
+   float              m_node_probs[];
+
+   static ushort      ReadU16(const uchar &buf[], const int pos)
+   {
+      return (ushort)((uint)buf[pos] | ((uint)buf[pos + 1] << 8));
+   }
+
+   static uint        ReadU32(const uchar &buf[], const int pos)
+   {
+      return ((uint)buf[pos] |
+              ((uint)buf[pos + 1] << 8) |
+              ((uint)buf[pos + 2] << 16) |
+              ((uint)buf[pos + 3] << 24));
+   }
+
+   static int         ReadI32(const uchar &buf[], const int pos)
+   {
+      _OBMBytes32 c;
+      c.u = ReadU32(buf, pos);
+      return c.i;
+   }
+
+   static float       ReadF32(const uchar &buf[], const int pos)
+   {
+      _OBMBytes32 c;
+      c.u = ReadU32(buf, pos);
+      return c.f;
+   }
 
    bool               ResolveFileLocation(const string rel_path, int &common_flag) const
    {
@@ -3150,21 +3206,20 @@ private:
       return false;
    }
 
-   bool               ComputeFileSHA256(const string rel_path, const int common_flag, string &out_hex)
+   bool               LoadAndValidateOBM(const string rel_path, const int common_flag)
    {
-      out_hex = "";
       int fh = FileOpen(rel_path, FILE_READ | FILE_BIN | common_flag);
       if(fh == INVALID_HANDLE)
       {
-         m_last_error = StringFormat("Cannot open ONNX file for checksum: %s (err=%d)", rel_path, GetLastError());
+         m_last_error = StringFormat("Cannot open OBM2 model: %s (err=%d)", rel_path, GetLastError());
          return false;
       }
 
       ulong fsize = FileSize(fh);
-      if(fsize == 0 || fsize > 100 * 1024 * 1024) // 100 MB safety cap for 1 GB VPS
+      if(fsize < OB_OBM_HEADER_BYTES || fsize > OB_OBM_MAX_FILE_BYTES)
       {
          FileClose(fh);
-         m_last_error = StringFormat("Invalid ONNX file size (%I64u bytes): %s", fsize, rel_path);
+         m_last_error = StringFormat("Invalid OBM2 file size (%I64u bytes): %s", fsize, rel_path);
          return false;
       }
 
@@ -3175,10 +3230,11 @@ private:
 
       if(read_bytes != (uint)fsize)
       {
-         m_last_error = StringFormat("Failed to read ONNX file bytes (%u/%I64u): %s", read_bytes, fsize, rel_path);
+         m_last_error = StringFormat("Failed to read OBM2 bytes (%u/%I64u): %s", read_bytes, fsize, rel_path);
          return false;
       }
 
+      // Compute SHA-256 and enforce manifest checksum
       uchar empty_key[];
       uchar hash[];
       int hash_len = CryptEncode(CRYPT_HASH_SHA256, data, empty_key, hash);
@@ -3187,95 +3243,141 @@ private:
          m_last_error = StringFormat("SHA-256 computation failed (err=%d)", GetLastError());
          return false;
       }
-
+      m_computed_sha256 = "";
       for(int i = 0; i < hash_len; i++)
-         out_hex += StringFormat("%02x", hash[i]);
+         m_computed_sha256 += StringFormat("%02x", hash[i]);
 
-      return true;
-   }
-
-   bool               ValidateModelIO()
-   {
-      if(m_handle == INVALID_HANDLE)
-         return false;
-
-      long in_count  = OnnxGetInputCount(m_handle);
-      long out_count = OnnxGetOutputCount(m_handle);
-      if(in_count < 1 || out_count < 1)
+      if(StringLen(m_spec.expected_sha256) > 0)
       {
-         m_last_error = StringFormat("Invalid ONNX tensor counts (in=%I64d, out=%I64d)", in_count, out_count);
+         string expected_lower = m_spec.expected_sha256;
+         StringToLower(expected_lower);
+         if(m_computed_sha256 != expected_lower)
+         {
+            m_last_error = StringFormat("OBM2 SHA-256 mismatch for %s", rel_path);
+            return false;
+         }
+      }
+
+      // Validate OBM2 24-byte header
+      if(data[0] != 'O' || data[1] != 'B' || data[2] != 'M' || data[3] != '2')
+      {
+         m_last_error = StringFormat("Invalid OBM2 magic header in %s", rel_path);
          return false;
       }
 
-      string actual_in_name = OnnxGetInputName(m_handle, 0);
-      if(StringLen(m_spec.input_name) > 0 && actual_in_name != m_spec.input_name)
+      int fmt_ver    = (int)ReadU16(data, 4);
+      int model_type = (int)ReadU16(data, 6);
+      int n_feat     = (int)ReadU16(data, 8);
+      int n_cls      = (int)ReadU16(data, 10);
+      uint n_trees_u = ReadU32(data, 12);
+      uint n_nodes_u = ReadU32(data, 16);
+      float temp_f   = ReadF32(data, 20);
+
+      if(fmt_ver != 2 || model_type != 1)
       {
-         m_last_error = StringFormat("Input tensor name mismatch: expected '%s', got '%s'", m_spec.input_name, actual_in_name);
+         m_last_error = StringFormat("Unsupported OBM2 version/type (v=%d, type=%d)", fmt_ver, model_type);
+         return false;
+      }
+      if(n_feat != m_spec.input_dim || n_cls != m_spec.output_dim)
+      {
+         m_last_error = StringFormat("OBM2 shape mismatch: got (%d,%d), expected (%d,%d)",
+                                     n_feat, n_cls, m_spec.input_dim, m_spec.output_dim);
+         return false;
+      }
+      if(n_trees_u == 0 || n_trees_u > OB_OBM_MAX_TREES || n_nodes_u == 0 || n_nodes_u > OB_OBM_MAX_NODES)
+      {
+         m_last_error = StringFormat("OBM2 tree/node bounds exceeded (trees=%u, nodes=%u)", n_trees_u, n_nodes_u);
+         return false;
+      }
+      if(!MathIsValidNumber(temp_f) || temp_f <= 0.0f)
+      {
+         m_last_error = "OBM2 invalid temperature";
          return false;
       }
 
-      string actual_out_name = OnnxGetOutputName(m_handle, 0);
-      if(StringLen(m_spec.output_name) > 0 && actual_out_name != m_spec.output_name)
+      int n_trees     = (int)n_trees_u;
+      int total_nodes = (int)n_nodes_u;
+      ulong expected_bytes = (ulong)OB_OBM_HEADER_BYTES +
+                             4ULL * (ulong)(2 * n_feat + n_trees + 4 * total_nodes + total_nodes * n_cls);
+      if(fsize != expected_bytes)
       {
-         m_last_error = StringFormat("Output tensor name mismatch: expected '%s', got '%s'", m_spec.output_name, actual_out_name);
+         m_last_error = StringFormat("OBM2 truncated/corrupt size (%I64u != %I64u)", fsize, expected_bytes);
          return false;
       }
 
-      OnnxTypeInfo in_info;
-      if(!OnnxGetInputTypeInfo(m_handle, 0, in_info))
+      m_n_features        = n_feat;
+      m_n_classes         = n_cls;
+      m_n_trees           = n_trees;
+      m_total_nodes       = total_nodes;
+      m_model_temperature = (double)temp_f;
+
+      ArrayResize(m_scaler_mean, m_n_features);
+      ArrayResize(m_scaler_scale, m_n_features);
+      ArrayResize(m_tree_offsets, m_n_trees);
+      ArrayResize(m_node_left, m_total_nodes);
+      ArrayResize(m_node_right, m_total_nodes);
+      ArrayResize(m_node_feat, m_total_nodes);
+      ArrayResize(m_node_thresh, m_total_nodes);
+      ArrayResize(m_node_probs, m_total_nodes * m_n_classes);
+
+      int pos = OB_OBM_HEADER_BYTES;
+      for(int f = 0; f < m_n_features; f++)
       {
-         m_last_error = "Failed to inspect ONNX input type info";
-         return false;
+         float v = ReadF32(data, pos); pos += 4;
+         if(!MathIsValidNumber(v)) { m_last_error = "OBM2 NaN scaler mean"; return false; }
+         m_scaler_mean[f] = (double)v;
       }
-      if(in_info.type != ONNX_TYPE_TENSOR || in_info.tensor.data_type != ONNX_DATA_TYPE_FLOAT)
+      for(int f = 0; f < m_n_features; f++)
       {
-         m_last_error = "ONNX input tensor must be float32 tensor";
-         return false;
+         float v = ReadF32(data, pos); pos += 4;
+         if(!MathIsValidNumber(v)) { m_last_error = "OBM2 NaN scaler scale"; return false; }
+         m_scaler_scale[f] = (MathAbs((double)v) > 1e-12) ? (double)v : 1.0;
+      }
+      for(int t = 0; t < m_n_trees; t++)
+      {
+         int off = ReadI32(data, pos); pos += 4;
+         if(off < 0 || off >= m_total_nodes) { m_last_error = "OBM2 tree offset out of bounds"; return false; }
+         m_tree_offsets[t] = off;
+      }
+      for(int n = 0; n < m_total_nodes; n++) { m_node_left[n]  = ReadI32(data, pos); pos += 4; }
+      for(int n = 0; n < m_total_nodes; n++) { m_node_right[n] = ReadI32(data, pos); pos += 4; }
+      for(int n = 0; n < m_total_nodes; n++) { m_node_feat[n]  = ReadI32(data, pos); pos += 4; }
+      for(int n = 0; n < m_total_nodes; n++) { m_node_thresh[n]= ReadF32(data, pos); pos += 4; }
+
+      int total_probs = m_total_nodes * m_n_classes;
+      for(int p = 0; p < total_probs; p++)
+      {
+         float pv = ReadF32(data, pos); pos += 4;
+         if(!MathIsValidNumber(pv) || pv < 0.0f)
+         {
+            m_last_error = "OBM2 invalid node probability";
+            return false;
+         }
+         m_node_probs[p] = pv;
       }
 
-      OnnxTypeInfo out_info;
-      if(!OnnxGetOutputTypeInfo(m_handle, 0, out_info))
+      // Structural node-bounds validation
+      for(int n = 0; n < m_total_nodes; n++)
       {
-         m_last_error = "Failed to inspect ONNX output type info";
-         return false;
-      }
-      if(out_info.type != ONNX_TYPE_TENSOR || out_info.tensor.data_type != ONNX_DATA_TYPE_FLOAT)
-      {
-         m_last_error = "ONNX output tensor must be float32 tensor";
-         return false;
-      }
-
-      // Validate dimension compatibility (allow dynamic batch -1 or 1)
-      int in_dims = ArraySize(in_info.tensor.dimensions);
-      if(in_dims != 2 || (in_info.tensor.dimensions[1] > 0 && in_info.tensor.dimensions[1] != m_spec.input_dim))
-      {
-         m_last_error = StringFormat("ONNX input shape mismatch (expected [1,%d])", m_spec.input_dim);
-         return false;
-      }
-
-      int out_dims = ArraySize(out_info.tensor.dimensions);
-      if(out_dims != 2 || (out_info.tensor.dimensions[1] > 0 && out_info.tensor.dimensions[1] != m_spec.output_dim))
-      {
-         m_last_error = StringFormat("ONNX output shape mismatch (expected [1,%d])", m_spec.output_dim);
-         return false;
-      }
-
-      ulong in_shape[2];
-      in_shape[0] = 1;
-      in_shape[1] = (ulong)m_spec.input_dim;
-      if(!OnnxSetInputShape(m_handle, 0, in_shape))
-      {
-         m_last_error = StringFormat("OnnxSetInputShape failed (err=%d)", GetLastError());
-         return false;
-      }
-
-      ulong out_shape[2];
-      out_shape[0] = 1;
-      out_shape[1] = (ulong)m_spec.output_dim;
-      if(!OnnxSetOutputShape(m_handle, 0, out_shape))
-      {
-         m_last_error = StringFormat("OnnxSetOutputShape failed (err=%d)", GetLastError());
-         return false;
+         int feat = m_node_feat[n];
+         if(feat == -1)
+            continue;
+         if(feat < 0 || feat >= m_n_features)
+         {
+            m_last_error = StringFormat("OBM2 node[%d] feature out of bounds (%d)", n, feat);
+            return false;
+         }
+         if(m_node_left[n] < 0 || m_node_left[n] >= m_total_nodes ||
+            m_node_right[n] < 0 || m_node_right[n] >= m_total_nodes)
+         {
+            m_last_error = StringFormat("OBM2 node[%d] child index out of bounds", n);
+            return false;
+         }
+         if(!MathIsValidNumber(m_node_thresh[n]))
+         {
+            m_last_error = StringFormat("OBM2 node[%d] NaN threshold", n);
+            return false;
+         }
       }
 
       return true;
@@ -3285,12 +3387,17 @@ public:
                       CONNXModelRunner()
    {
       m_spec.Reset();
-      m_handle            = INVALID_HANDLE;
+      m_loaded            = false;
       m_status            = STATUS_NOT_AVAILABLE;
       m_last_error        = "Not initialized";
       m_last_inference_ms = 0.0;
       m_last_inference_at = 0;
       m_computed_sha256   = "";
+      m_n_features        = 0;
+      m_n_classes         = 0;
+      m_n_trees           = 0;
+      m_total_nodes       = 0;
+      m_model_temperature = 1.0;
    }
 
                      ~CONNXModelRunner()
@@ -3306,7 +3413,7 @@ public:
       if(StringLen(m_spec.file_path) == 0)
       {
          m_status     = STATUS_NOT_AVAILABLE;
-         m_last_error = "Empty ONNX model path";
+         m_last_error = "Empty model path";
          return false;
       }
 
@@ -3314,44 +3421,18 @@ public:
       if(!ResolveFileLocation(m_spec.file_path, common_flag))
       {
          m_status     = STATUS_NOT_AVAILABLE;
-         m_last_error = StringFormat("ONNX model absent: %s", m_spec.file_path);
+         m_last_error = StringFormat("OBM2 model absent: %s", m_spec.file_path);
          return false;
       }
 
-      if(!ComputeFileSHA256(m_spec.file_path, common_flag, m_computed_sha256))
-      {
-         m_status = STATUS_ERROR;
-         return false;
-      }
-
-      if(StringLen(m_spec.expected_sha256) > 0)
-      {
-         string expected_lower = m_spec.expected_sha256;
-         StringToLower(expected_lower);
-         if(m_computed_sha256 != expected_lower)
-         {
-            m_status     = STATUS_ERROR;
-            m_last_error = StringFormat("ONNX SHA-256 mismatch for %s", m_spec.file_path);
-            return false;
-         }
-      }
-
-      uint create_flags = (common_flag == FILE_COMMON) ? ONNX_COMMON_FOLDER : ONNX_DEFAULT;
-      m_handle = OnnxCreate(m_spec.file_path, create_flags);
-      if(m_handle == INVALID_HANDLE)
-      {
-         m_status     = STATUS_ERROR;
-         m_last_error = StringFormat("OnnxCreate failed for %s (err=%d)", m_spec.file_path, GetLastError());
-         return false;
-      }
-
-      if(!ValidateModelIO())
+      if(!LoadAndValidateOBM(m_spec.file_path, common_flag))
       {
          Release();
          m_status = STATUS_ERROR;
          return false;
       }
 
+      m_loaded     = true;
       m_status     = STATUS_ACTIVE;
       m_last_error = "";
       return true;
@@ -3359,21 +3440,29 @@ public:
 
    void               Release()
    {
-      if(m_handle != INVALID_HANDLE)
-      {
-         OnnxRelease(m_handle);
-         m_handle = INVALID_HANDLE;
-      }
+      m_loaded      = false;
+      m_n_features  = 0;
+      m_n_classes   = 0;
+      m_n_trees     = 0;
+      m_total_nodes = 0;
+      ArrayFree(m_scaler_mean);
+      ArrayFree(m_scaler_scale);
+      ArrayFree(m_tree_offsets);
+      ArrayFree(m_node_left);
+      ArrayFree(m_node_right);
+      ArrayFree(m_node_feat);
+      ArrayFree(m_node_thresh);
+      ArrayFree(m_node_probs);
       if(m_status == STATUS_ACTIVE)
          m_status = STATUS_INACTIVE;
    }
 
    bool               Run(const float &input_vec[], float &output_vec[])
    {
-      if(m_status != STATUS_ACTIVE || m_handle == INVALID_HANDLE)
+      if(m_status != STATUS_ACTIVE || !m_loaded || m_n_trees <= 0)
       {
          if(StringLen(m_last_error) == 0)
-            m_last_error = "ONNX model not active";
+            m_last_error = "OBM2 model not active";
          return false;
       }
 
@@ -3383,41 +3472,65 @@ public:
          return false;
       }
 
-      for(int i = 0; i < m_spec.input_dim; i++)
+      double xs[64];
+      for(int i = 0; i < m_n_features; i++)
       {
          if(!MathIsValidNumber(input_vec[i]))
          {
             m_last_error = StringFormat("Input feature[%d] is NaN/Inf", i);
             return false;
          }
+         xs[i] = ((double)input_vec[i] - m_scaler_mean[i]) / m_scaler_scale[i];
       }
 
-      ArrayResize(output_vec, m_spec.output_dim);
-      ArrayInitialize(output_vec, 0.0f);
+      double acc[16];
+      for(int c = 0; c < m_n_classes; c++)
+         acc[c] = 0.0;
 
       ulong t0 = GetMicrosecondCount();
-      bool ok = OnnxRun(m_handle, ONNX_NO_CONVERSION, input_vec, output_vec);
+      for(int t = 0; t < m_n_trees; t++)
+      {
+         int node = m_tree_offsets[t];
+         bool reached_leaf = false;
+         for(int step = 0; step < OB_OBM_MAX_DEPTH; step++)
+         {
+            int feat = m_node_feat[node];
+            if(feat < 0)
+            {
+               int base = node * m_n_classes;
+               for(int c = 0; c < m_n_classes; c++)
+                  acc[c] += (double)m_node_probs[base + c];
+               reached_leaf = true;
+               break;
+            }
+            if(xs[feat] <= (double)m_node_thresh[node])
+               node = m_node_left[node];
+            else
+               node = m_node_right[node];
+         }
+         if(!reached_leaf)
+         {
+            m_last_error = "OBM2 tree traversal exceeded max depth";
+            return false;
+         }
+      }
       ulong dt = GetMicrosecondCount() - t0;
 
-      m_last_inference_ms = (double)dt / 1000.0;
-      m_last_inference_at = TimeCurrent();
-
-      if(!ok)
+      ArrayResize(output_vec, m_n_classes);
+      double inv_trees = 1.0 / (double)m_n_trees;
+      for(int c = 0; c < m_n_classes; c++)
       {
-         m_last_error = StringFormat("OnnxRun failed (err=%d)", GetLastError());
-         return false;
-      }
-
-      for(int i = 0; i < m_spec.output_dim; i++)
-      {
-         if(!MathIsValidNumber(output_vec[i]))
+         output_vec[c] = (float)(acc[c] * inv_trees);
+         if(!MathIsValidNumber(output_vec[c]))
          {
-            m_last_error = StringFormat("ONNX output[%d] is NaN/Inf", i);
+            m_last_error = StringFormat("OBM2 output[%d] is NaN/Inf", c);
             return false;
          }
       }
 
-      m_last_error = "";
+      m_last_inference_ms = (double)dt / 1000.0;
+      m_last_inference_at = TimeCurrent();
+      m_last_error        = "";
       return true;
    }
 
@@ -3473,7 +3586,7 @@ public:
 
       const int len = StringLen(txt);
       int start = colon + 1;
-      while(start < len && StringGetCharacter(txt, start) <= ' ') // skip whitespace
+      while(start < len && StringGetCharacter(txt, start) <= ' ')
          start++;
 
       int end = start;
@@ -3498,10 +3611,10 @@ public:
       const string sym_token = SanitizeSymbolToken(symbol);
       if(StringLen(sym_token) > 0 && sym_token != "UNKNOWN"
          && ReadJsonNumber("Models/calibration_" + sym_token + ".json", key, value))
-         return value; // Range clamp happens once in CAIDirectionAdapter::Init()
+         return value;
       if(ReadJsonNumber("Models/calibration.json", key, value))
          return value;
-      return 1.0; // No calibration available: raw probabilities
+      return 1.0;
    }
 
    static bool        ModelFileExists(const string rel_path)
@@ -3511,7 +3624,7 @@ public:
       return (FileIsExist(rel_path, 0) || FileIsExist(rel_path, FILE_COMMON));
    }
 
-   static string      ResolveSymbolModelPath(const string base_prefix, const string symbol, const string version_suffix = "_v1.onnx")
+   static string      ResolveSymbolModelPath(const string base_prefix, const string symbol, const string version_suffix = "_v2.obm")
    {
       string sym_token = SanitizeSymbolToken(symbol);
       if(StringLen(sym_token) > 0 && sym_token != "UNKNOWN")
@@ -3591,7 +3704,7 @@ public:
                                                string &out_sha256)
    {
       out_file    = "";
-      out_version = "1.0.0";
+      out_version = "2.0.0";
       out_sha256  = "";
 
       const string manifest_path = "Models/manifest.json";
@@ -3655,7 +3768,7 @@ public:
    double             GetLastInferenceMs() const { return m_last_inference_ms; }
    datetime           GetLastInferenceAt() const { return m_last_inference_at; }
    string             GetLastErrorText() const   { return m_last_error; }
-   bool               IsActive() const           { return (m_status == STATUS_ACTIVE && m_handle != INVALID_HANDLE); }
+   bool               IsActive() const           { return (m_status == STATUS_ACTIVE && m_loaded); }
 };
 //=== END BUNDLED: Include/AI/ONNX.mqh ===
 
@@ -4091,9 +4204,9 @@ public:
       Deinit();
    }
 
-   bool             Init(const string model_path = "Models/ob_maat_direction_v1.onnx",
+   bool             Init(const string model_path = "Models/ob_maat_direction_v2.obm",
                          const string expected_sha256 = "",
-                         const string model_version = "1.0.0",
+                         const string model_version = "2.0.0",
                          const bool required = true,
                          const double temperature = 1.0)
    {
@@ -4228,9 +4341,9 @@ public:
       Deinit();
    }
 
-   bool             Init(const string model_path = "Models/ob_maat_regime_v1.onnx",
+   bool             Init(const string model_path = "Models/ob_maat_regime_v2.obm",
                          const string expected_sha256 = "",
-                         const string model_version = "1.0.0",
+                         const string model_version = "2.0.0",
                          const bool required = false)
    {
       ONNXModelSpec spec;
@@ -4381,9 +4494,9 @@ public:
       Deinit();
    }
 
-   bool                    Init(const string model_path = "Models/ob_maat_recovery_v1.onnx",
+   bool                    Init(const string model_path = "Models/ob_maat_recovery_v2.obm",
                                 const string expected_sha256 = "",
-                                const string model_version = "1.0.0",
+                                const string model_version = "2.0.0",
                                 const bool required = false)
    {
       ONNXModelSpec spec;
@@ -4519,7 +4632,7 @@ private:
                                          string &out_sha) const
    {
       out_path    = CONNXModelRunner::ResolveSymbolModelPath(fallback_prefix, _Symbol);
-      out_version = "1.0.0";
+      out_version = "2.0.0";
       out_sha     = explicit_sha;
 
       string mf_file = "", mf_ver = "1.0.0", mf_sha = "";

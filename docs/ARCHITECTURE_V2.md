@@ -5,8 +5,9 @@
 1. **Single-Chart Isolation (`1 Chart = 1 Symbol = 1 Magic`):** Every EA instance trades and manages only `_Symbol` with `InpMagicNumber` (or `OB_ASSET_MAGIC` in asset-locked builds). `CIdentityManager` detects `MAGIC_CONFLICT` across charts.
 2. **Modular Source of Truth (`Include/` → Bundled EAs):** All core logic resides in 35+ modular headers under `Include/`. `Training/bundle_mq5.py` and `Training/make_asset_ea.py` generate standalone `.mq5` EAs (`OmniBrain_MAAT.mq5`, `OmniBrain_BTC.mq5`, etc.) in topological dependency order. Never edit bundled `.mq5` files without updating `Include/` or re-bundling.
 3. **Deterministic Risk Gate (`RiskGate`):** AI inference is strictly advisory. No order (entry, grid, or hedge) may bypass `CRiskGate::Evaluate()`.
-4. **Idempotent Execution & Server-Truth Reconciliation:** Network/timeout errors (`TRADE_RETCODE_TIMEOUT`, `TRADE_RETCODE_CONNECTION`) never trigger blind order retries. Every order carries a unique client request tag and reconciles against server state (`PositionsTotal`, `OrdersTotal`, `HistoryDealsTotal`).
-5. **VPS Resource Discipline (1 GB RAM Target):** Shared indicator handle caching (`<= 16` handles per chart), throttled diagnostics/logging, and automatic memory shedding when `TERMINAL_MEMORY_USED` approaches `m_memory_limit_mb`.
+4. **Offline Training + Native MQL5 Inference (V2.0 Mandate):** Production EAs (`OmniBrain_MAAT.mq5`, `OmniBrain_BTC.mq5`, etc.) must have **NO ONNX Runtime dependency** and **NO Python runtime/service dependency**. Models are trained offline in Python, exported to a native MQL5-interpretable format, and verified for 100% Python-vs-MQL5 prediction parity via `docs/MODEL_FEATURE_CONTRACT.md` and `docs/AI_DEPLOYMENT_ADR.md`.
+5. **Idempotent Execution & Server-Truth Reconciliation:** Network/timeout errors (`TRADE_RETCODE_TIMEOUT`, `TRADE_RETCODE_CONNECTION`) never trigger blind order retries. Every order carries a unique client request tag and reconciles against server state (`PositionsTotal`, `OrdersTotal`, `HistoryDealsTotal`).
+6. **VPS Resource Discipline (1 GB RAM Target):** Shared indicator handle caching (`<= 16` handles per chart), throttled diagnostics/logging, and automatic memory shedding when `TERMINAL_MEMORY_USED` approaches `m_memory_limit_mb`.
 
 ---
 
@@ -61,6 +62,8 @@ flowchart TB
 - Eliminate 36 redundant indicator handles per chart by introducing a shared handle cache keyed by `(symbol, timeframe, indicator_type, params)` and wiring `CPerformanceMonitor::RegisterHandle()` / `UnregisterHandle()`.
 - Add memory-pressure shedding (`MEM_HIGH` throttled to 60s, pause non-essential dashboard/training exports) and skip `OnTimer()` `HistorySelect` when 0 positions/orders are active and state is clean.
 
-### 3.4 AI Pipeline Integrity (Phase 2/3 Target)
-- Enforce `Models/manifest.json` SHA-256 checksums and versions in `CAIManager::Init()` and `ReloadModels()`.
-- Align Python training features (`ddof=0` Bollinger Bands, spread ratio) with `Include/AI/Features.mqh`, use Triple-Barrier cost-aware labeling, and enforce purged walk-forward validation gates.
+### 3.4 AI Pipeline Integrity & Native MQL5 Inference (V2.0 Mandate)
+- **Zero ONNX Runtime in Production EA:** Replace `ONNX.mqh` (`OnnxCreate`/`OnnxRun` and `.onnx` runtime buffers) with a pure-MQL5 native inference engine selected via `docs/AI_DEPLOYMENT_ADR.md`.
+- **Central Feature Contract (`docs/MODEL_FEATURE_CONTRACT.md`):** Formalize all 24 features (index, name, dtype, unit, exact formula, missing-value handling, normalization, clipping, schema version) so Python training and MQL5 inference match 100%.
+- **Manifest, Checksum & Prediction Parity (`DEF-009`):** Enforce `Models/manifest.json` SHA-256 checksums, schema version, and Safe Mode / `STATUS_NOT_AVAILABLE` fallback on corrupt or mismatched models, with automated Python-vs-MQL5 prediction parity verification.
+- **Cost-Aware Offline Training:** Retain purged/embargoed walk-forward validation, Triple-Barrier cost-aware labeling, and OOS deployment gates in offline Python training.

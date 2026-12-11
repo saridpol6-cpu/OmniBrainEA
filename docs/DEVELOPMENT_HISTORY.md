@@ -230,3 +230,16 @@ flowchart TD
 - **Files Modified:** `Training/train_onnx.py`, `Training/make_asset_ea.py`, `Models/manifest.json`, `Models/ob_maat_direction_BTCUSDm_v1.onnx`, `Models/ob_maat_regime_BTCUSDm_v1.onnx`, `Models/calibration_BTCUSDm.json` (new), `OmniBrain_MAAT.mq5`, `OmniBrain_BTC.mq5`, `OmniBrain_MAAT.ex5`, `OmniBrain_BTC.ex5`.
 - **Changes:** Atomic `.stage_*` model export, tightened `QualityGateError` against majority-class collapse, `mt5.symbol_info(symbol).point` auto-detection, BTC-aligned `horizon=18` / `tp_atr=3.0` / `sl_atr=1.5`, fixed Python 3.11 f-string in `make_asset_ea.py`, and injected `BTCUSDm` `#property tester_file` entries into `OmniBrain_BTC.mq5`.
 - **Verification:** Live MT5 `BTCUSDm` training (`rf`, `n=3975`) passed both Direction (`+0.0523 R`, `PF=1.09`, `T=1.220`) and Regime (`LogLoss=1.2095 < 1.2151`) gates; `Tests/test_ai_pipeline.py` passed; `OmniBrain_MAAT.mq5` (5,821 ms) and `OmniBrain_BTC.mq5` (5,591 ms) compiled with 0 errors, 0 warnings.
+
+### `2026-12-11T13:55+07:00` — V2.0 AI Architecture Pivot (Offline Training + Native MQL5 Inference)
+- **Git State Verified:**
+  - `origin`: `https://github.com/saridpol6-cpu/OmniBrainEA.git`
+  - `main`: `f423868`
+  - `v2.0-dev`: `6ac1a6a` (synced with `origin/v2.0-dev`)
+- **Uncommitted Working Tree Backup:** Backed up `Models/manifest.json` (19,645 bytes), `Models/calibration_US30m.json` (105 bytes), `Models/ob_maat_direction_US30m_v1.onnx` (2,422,751 bytes), and `Models/ob_maat_regime_US30m_v1.onnx` (571,790 bytes) to `Backups/uncommitted_us30m_20261211/` without discarding them.
+- **New V2.0 Mandate:** **Offline Model Training + Native MQL5 Inference (NO ONNX Runtime dependency and NO Python service in Production EA)**. Production EA inference will use pure MQL5 evaluation against a central Feature Contract (`docs/MODEL_FEATURE_CONTRACT.md`) and ADR-approved native model format (`docs/AI_DEPLOYMENT_ADR.md`).
+
+### `v2.0.0-rc3` — Native MQL5 `OBM2` Inference (Zero ONNX Runtime)
+- **ADR & Contract:** Approved `docs/AI_DEPLOYMENT_ADR.md` Option C (`.obm` compact binary flat-array interpreter) and `docs/MODEL_FEATURE_CONTRACT.md` (`market_24` & `recovery_32`).
+- **Files Modified:** `Include/AI/{ONNX,Direction,Regime,Recovery}.mqh`, `Training/train_onnx.py`, `Training/make_asset_ea.py`, `Models/manifest.json`, `Models/ob_maat_direction_v2.obm` (new), `Models/ob_maat_regime_v2.obm` (new), `OmniBrain_MAAT.mq5`, `OmniBrain_BTC.mq5`, `OmniBrain_MAAT.ex5`, `OmniBrain_BTC.ex5`, `Tests/test_ai_pipeline.py`, `Tests/Test_Recovery_And_ONNX.mq5`, `Tests/Test_V2_Defects_And_Perf.mq5`, `Tests/QA_Report.md`.
+- **Verification:** `0` `OnnxCreate`/`OnnxRun`/`OnnxRelease` occurrences in `Include/` and `OmniBrain_*.mq5`; `Tests/test_ai_pipeline.py` passed (`parity_err = 2.39e-09` direction, `2.57e-09` regime); all 7 `.mq5` targets compiled with `0 errors, 0 warnings` (`OmniBrain_MAAT.ex5` `301,946 B`, `OmniBrain_BTC.ex5` `301,988 B`).

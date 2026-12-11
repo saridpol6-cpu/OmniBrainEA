@@ -104,9 +104,9 @@ public:
       Deinit();
    }
 
-   bool             Init(const string model_path = "Models/ob_maat_direction_v1.onnx",
+   bool             Init(const string model_path = "Models/ob_maat_direction_v2.obm",
                          const string expected_sha256 = "",
-                         const string model_version = "1.0.0",
+                         const string model_version = "2.0.0",
                          const bool required = true,
                          const double temperature = 1.0)
    {

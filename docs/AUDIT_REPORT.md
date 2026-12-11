@@ -74,3 +74,14 @@ Verified on Windows by `qa-perf`:
 
 ---
 *See [DEFECT_REGISTER.md](file:///d:/Antigravity/Omnibrain/OmniBrainEA/docs/DEFECT_REGISTER.md) for the complete line-level defect tracking table.*
+
+---
+
+## 5. V2.0 AI Architecture Mandate Update (`2026-12-11T13:55+07:00`)
+
+Following `v2.0.0-rc2` (`6ac1a6a`), a new architectural mandate is active for V2.0:
+- **Offline Model Training + Native MQL5 Inference:** Production EAs must have **NO ONNX Runtime dependency** (`OnnxCreate`/`OnnxRun` removed) and **NO Python service dependency** at runtime.
+- **Defect #9 (`DEF-009`) Re-Opened for Native MQL5 Parity:** Beyond `manifest.json` SHA-256 enforcement and `ddof=0` / spread feature parity, `DEF-009` now governs:
+  1. Central Feature Contract (`docs/MODEL_FEATURE_CONTRACT.md`) with exact 24-feature parity between Python and MQL5.
+  2. Native MQL5 exported model format & interpreter (`docs/AI_DEPLOYMENT_ADR.md`), eliminating `OnnxCreate` memory overhead (e.g., `2.42 MB` `US30m` ONNX binary) on 1 GB RAM Windows Server 2016 VPS.
+  3. End-to-end Python-vs-MQL5 **prediction parity** verification, schema-version enforcement, and deterministic Safe Mode / `STATUS_NOT_AVAILABLE` fallback on corrupt/mismatched artifacts.

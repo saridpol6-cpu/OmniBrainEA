@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import shutil
+import struct
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -29,9 +30,6 @@ from sklearn.metrics import (
 from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
-from skl2onnx import convert_sklearn
-from skl2onnx.common.data_types import FloatTensorType
-import onnxruntime as ort
 
 
 class QualityGateError(RuntimeError):
@@ -648,36 +646,96 @@ def purged_walk_forward_cv(
     return folds
 
 
-def export_onnx(model, n_features: int, output_name: str, out_path: Path):
-    initial_type = [("features", FloatTensorType([1, n_features]))]
-    onx = convert_sklearn(
-        model,
-        initial_types=initial_type,
-        options={id(model): {"zipmap": False}},
-        target_opset=15,
+def eval_obm_bytes(raw: bytes, X: np.ndarray) -> np.ndarray:
+    """Reference Python evaluator for OBM2 binary format (used to verify export parity)."""
+    magic, fmt_ver, model_type, n_feat, n_cls, n_trees, total_nodes, _temp = struct.unpack("<4sHHHHIIf", raw[:24])
+    assert magic == b"OBM2" and fmt_ver == 2 and model_type == 1, f"Invalid OBM2 header: {magic} v{fmt_ver} t{model_type}"
+    expected_len = 24 + 4 * (2 * n_feat + n_trees + 4 * total_nodes + total_nodes * n_cls)
+    assert len(raw) == expected_len, f"OBM2 size mismatch: {len(raw)} != {expected_len}"
+
+    pos = 24
+    mean = np.frombuffer(raw, dtype=np.float32, count=n_feat, offset=pos).astype(np.float64); pos += 4 * n_feat
+    scale = np.frombuffer(raw, dtype=np.float32, count=n_feat, offset=pos).astype(np.float64); pos += 4 * n_feat
+    tree_offsets = np.frombuffer(raw, dtype=np.int32, count=n_trees, offset=pos); pos += 4 * n_trees
+    node_left = np.frombuffer(raw, dtype=np.int32, count=total_nodes, offset=pos); pos += 4 * total_nodes
+    node_right = np.frombuffer(raw, dtype=np.int32, count=total_nodes, offset=pos); pos += 4 * total_nodes
+    node_feat = np.frombuffer(raw, dtype=np.int32, count=total_nodes, offset=pos); pos += 4 * total_nodes
+    node_thresh = np.frombuffer(raw, dtype=np.float32, count=total_nodes, offset=pos); pos += 4 * total_nodes
+    node_probs = np.frombuffer(raw, dtype=np.float32, count=total_nodes * n_cls, offset=pos).reshape(total_nodes, n_cls)
+
+    safe_scale = np.where(np.abs(scale) > 1e-12, scale, 1.0)
+    out = np.zeros((len(X), n_cls), dtype=np.float64)
+    for i in range(len(X)):
+        xs = (X[i].astype(np.float64) - mean) / safe_scale
+        acc = np.zeros(n_cls, dtype=np.float64)
+        for off in tree_offsets:
+            node = int(off)
+            for _ in range(256):
+                f = int(node_feat[node])
+                if f < 0:
+                    acc += node_probs[node].astype(np.float64)
+                    break
+                if float(xs[f]) <= float(node_thresh[node]):
+                    node = int(node_left[node])
+                else:
+                    node = int(node_right[node])
+        out[i] = acc / float(n_trees)
+    return out
+
+
+def export_obm(model: Pipeline, n_features: int, n_classes: int, temperature: float, out_path: Path, X_sample: np.ndarray | None = None):
+    """Export sklearn Pipeline(StandardScaler, RandomForestClassifier) to compact OBM2 binary format."""
+    scaler: StandardScaler = model.named_steps["scaler"]
+    rf: RandomForestClassifier = model.named_steps["clf"]
+    if not isinstance(rf, RandomForestClassifier):
+        raise ValueError(f"OBM2 export supports RandomForestClassifier; got {type(rf).__name__}")
+
+    all_left, all_right, all_feat, all_thresh, all_vals, tree_offsets = [], [], [], [], [], []
+    offset = 0
+    for est in rf.estimators_:
+        tr = est.tree_
+        n_nodes = tr.node_count
+        tree_offsets.append(offset)
+        # Remap local child indices to global flat-array indices
+        left = [int(c + offset) if c >= 0 else -1 for c in tr.children_left]
+        right = [int(c + offset) if c >= 0 else -1 for c in tr.children_right]
+        feat = [int(f) for f in tr.feature]
+        thresh = [float(t) for t in tr.threshold]
+        raw_v = tr.value[:, 0, :]
+        row_sums = np.maximum(raw_v.sum(axis=1, keepdims=True), 1e-12)
+        probs_v = (raw_v / row_sums).astype(np.float32)
+
+        all_left.extend(left)
+        all_right.extend(right)
+        all_feat.extend(feat)
+        all_thresh.extend(thresh)
+        all_vals.extend(probs_v.reshape(-1).tolist())
+        offset += n_nodes
+
+    header = struct.pack("<4sHHHHIIf", b"OBM2", 2, 1, n_features, n_classes, len(tree_offsets), offset, float(temperature))
+    body = (
+        scaler.mean_.astype(np.float32).tobytes()
+        + scaler.scale_.astype(np.float32).tobytes()
+        + np.array(tree_offsets, dtype=np.int32).tobytes()
+        + np.array(all_left, dtype=np.int32).tobytes()
+        + np.array(all_right, dtype=np.int32).tobytes()
+        + np.array(all_feat, dtype=np.int32).tobytes()
+        + np.array(all_thresh, dtype=np.float32).tobytes()
+        + np.array(all_vals, dtype=np.float32).tobytes()
     )
-    prob_out = onx.graph.output[1]
-    old_name = prob_out.name
-    prob_out.name = output_name
-    for node in onx.graph.node:
-        for idx, inp in enumerate(node.input):
-            if inp == old_name:
-                node.input[idx] = output_name
-        for idx, out in enumerate(node.output):
-            if out == old_name:
-                node.output[idx] = output_name
-    onx.graph.output.remove(onx.graph.output[0])
+    payload = header + body
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = out_path.with_suffix(".onnx.tmp")
-    with tmp_path.open("wb") as f:
-        f.write(onx.SerializeToString())
+    tmp_path = out_path.with_suffix(".obm.tmp")
+    tmp_path.write_bytes(payload)
     os.replace(tmp_path, out_path)
 
-    sess = ort.InferenceSession(str(out_path))
-    dummy = np.zeros((1, n_features), dtype=np.float32)
-    res = sess.run([output_name], {"features": dummy})[0]
-    assert res.shape[0] == 1 and np.isfinite(res).all(), f"Invalid ONNX output for {out_path}"
-    print(f"Verified ONNX export: {out_path.name} -> input (1,{n_features}), output {res.shape}")
+    # Verify round-trip OBM2 parity against sklearn predict_proba
+    probe = X_sample[: min(64, len(X_sample))] if X_sample is not None else np.zeros((4, n_features), dtype=np.float32)
+    obm_p = eval_obm_bytes(out_path.read_bytes(), probe)
+    sk_p = model.predict_proba(probe)
+    max_err = float(np.max(np.abs(sk_p - obm_p)))
+    assert np.isfinite(obm_p).all() and max_err < 1e-4, f"OBM2 parity error {max_err} too high for {out_path}"
+    print(f"Verified OBM2 export: {out_path.name} ({len(payload):,} bytes, trees={len(tree_offsets)}, nodes={offset}, parity_err={max_err:.2e})")
 
 
 def train_and_evaluate(
@@ -781,7 +839,7 @@ def train_and_evaluate(
             f"trades={trading.get('trades', 'N/A')}. Refusing to deploy."
         )
 
-    export_onnx(clf, X.shape[1], out_name, out_path)
+    export_obm(clf, X.shape[1], expected_classes, temperature, out_path, X_sample=X_te)
     return {
         "model_type": model_type,
         "sha256": sha256_file(out_path),
@@ -864,8 +922,8 @@ def run_training(
     sell_r = sell_r[valid]
 
     sym_token = sanitize_symbol_token(symbol)
-    dir_filename = f"ob_maat_direction_{sym_token}_v1.onnx"
-    reg_filename = f"ob_maat_regime_{sym_token}_v1.onnx"
+    dir_filename = f"ob_maat_direction_{sym_token}_v2.obm"
+    reg_filename = f"ob_maat_regime_{sym_token}_v2.obm"
     embargo = max(horizon, 12)
 
     # Atomic staging: never overwrite live Models/*.onnx until BOTH heads pass QualityGateError
@@ -906,20 +964,24 @@ def run_training(
             "symbol_models": {},
         }
     manifest["models_present"] = True
+    manifest["manifest_version"] = "2.0.0"
+    manifest["format"] = "OBM2"
     symbol_models = manifest.setdefault("symbol_models", {})
     symbol_models[sym_token] = {
         "symbol": symbol,
         "calibration_file": f"Models/{calibration_path.name}",
         "direction": {
             "file": f"Models/{dir_filename}",
-            "version": "1.0.0",
+            "version": "2.0.0",
+            "format": "OBM2",
             "sha256": dir_sha,
             "temperature": round(dir_res["temperature"], 6),
             "metrics": {k: v for k, v in dir_res.items() if k not in ("sha256", "temperature")},
         },
         "regime": {
             "file": f"Models/{reg_filename}",
-            "version": "1.0.0",
+            "version": "2.0.0",
+            "format": "OBM2",
             "sha256": reg_sha,
             "temperature": round(reg_res["temperature"], 6),
             "metrics": {k: v for k, v in reg_res.items() if k not in ("sha256", "temperature")},

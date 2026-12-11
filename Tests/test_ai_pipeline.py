@@ -1,11 +1,12 @@
-"""AI/ONNX Pipeline & Manifest Integrity Verification (Phase 4 QA)."""
+"""AI/OBM2 Pipeline & Manifest Integrity Verification (Phase 4 QA - Zero ONNX Runtime)."""
 import hashlib
 import json
 from pathlib import Path
+import struct
 import sys
 
 import numpy as np
-import onnxruntime as ort
+import pandas as pd
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "Training"))
@@ -20,41 +21,47 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest().lower()
 
 
-def test_manifest_and_onnx() -> None:
+def verify_obm2_entry(entry: dict) -> bool:
+    rel = entry["file"]
+    if not rel.endswith(".obm"):
+        return False
+    p = ROOT / rel
+    assert p.exists(), f"Missing OBM2 model file: {p}"
+    actual_sha = sha256_file(p)
+    assert actual_sha == entry["sha256"].lower(), f"SHA-256 mismatch for {p.name}"
+
+    raw = p.read_bytes()
+    magic, fmt_ver, model_type, n_feat, n_cls, n_trees, total_nodes, _temp = struct.unpack("<4sHHHHIIf", raw[:24])
+    assert magic == b"OBM2" and fmt_ver == 2 and model_type == 1, f"Invalid OBM2 header in {p.name}"
+    assert n_feat == 24, f"Unexpected n_features={n_feat} in {p.name}"
+    assert n_cls in (3, 5), f"Unexpected n_classes={n_cls} in {p.name}"
+
+    x = np.zeros((2, 24), dtype=np.float32)
+    x[1] = np.linspace(-1.0, 1.0, 24, dtype=np.float32)
+    probs = to.eval_obm_bytes(raw, x)
+    assert probs.shape == (2, n_cls), f"Unexpected output shape {probs.shape} for {p.name}"
+    assert np.all(np.isfinite(probs)), f"Non-finite probabilities in {p.name}"
+    assert np.allclose(probs.sum(axis=1), 1.0, atol=1e-4), f"Probabilities do not sum to 1 in {p.name}"
+    return True
+
+
+def test_manifest_and_obm2() -> None:
     manifest_path = ROOT / "Models" / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest.get("manifest_version") == "2.0.0", "Expected manifest_version 2.0.0"
+    assert manifest.get("format") == "OBM2", "Expected format OBM2"
 
     checked = 0
     for key in ("direction", "regime"):
-        entry = manifest["models"][key]
-        p = ROOT / entry["file"]
-        assert p.exists(), f"Missing model file: {p}"
-        actual_sha = sha256_file(p)
-        assert actual_sha == entry["sha256"].lower(), f"SHA-256 mismatch for {p.name}"
-        sess = ort.InferenceSession(str(p), providers=["CPUExecutionProvider"])
-        inp = sess.get_inputs()[0]
-        out = sess.get_outputs()[0]
-        assert list(inp.shape) == [1, 24], f"Unexpected input shape for {p.name}: {inp.shape}"
-        x = np.zeros((1, 24), dtype=np.float32)
-        y = sess.run([out.name], {inp.name: x})[0]
-        assert y.shape[0] == 1, f"Unexpected batch output for {p.name}: {y.shape}"
+        assert verify_obm2_entry(manifest["models"][key]), f"Base model {key} must be .obm"
         checked += 1
 
-    for sym, sym_models in manifest.get("symbol_models", {}).items():
+    for _sym, sym_models in manifest.get("symbol_models", {}).items():
         for key in ("direction", "regime"):
-            if key not in sym_models:
-                continue
-            entry = sym_models[key]
-            p = ROOT / entry["file"]
-            assert p.exists(), f"Missing symbol model: {p}"
-            assert sha256_file(p) == entry["sha256"].lower(), f"SHA-256 mismatch for {p.name}"
-            sess = ort.InferenceSession(str(p), providers=["CPUExecutionProvider"])
-            inp = sess.get_inputs()[0]
-            y = sess.run(None, {inp.name: np.zeros((1, 24), dtype=np.float32)})[0]
-            assert y.shape[0] == 1
-            checked += 1
+            if key in sym_models and verify_obm2_entry(sym_models[key]):
+                checked += 1
 
-    print(f"[PASS] Verified {checked} ONNX models against Models/manifest.json SHA-256 & onnxruntime I/O")
+    print(f"[PASS] Verified {checked} OBM2 (.obm) models against Models/manifest.json SHA-256 & evaluator")
 
 
 def test_purged_split_and_ddof0() -> None:
@@ -64,7 +71,6 @@ def test_purged_split_and_ddof0() -> None:
     assert (val.stop - 1) + 6 < te.start, "DEF-006: Val/Test purge gap violated"
 
     arr = np.linspace(1.0, 20.0, 20)
-    import pandas as pd
     s = pd.Series(arr)
     ddof0 = float(s.rolling(20).std(ddof=0).iloc[-1])
     np_std = float(np.std(arr, ddof=0))
@@ -73,6 +79,6 @@ def test_purged_split_and_ddof0() -> None:
 
 
 if __name__ == "__main__":
-    test_manifest_and_onnx()
+    test_manifest_and_obm2()
     test_purged_split_and_ddof0()
     print("=== test_ai_pipeline.py ALL PASSED ===")

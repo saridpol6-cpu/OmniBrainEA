@@ -1,6 +1,6 @@
-# OmniBrainEA v2.0.0-rc2 — Test & Verification Results
+# OmniBrainEA v2.0.0-rc3 — Test & Verification Results
 
-**Branch:** `v2.0-dev` | **Tag Target:** `v2.0.0-rc2` | **Date:** `2026-12-10`
+**Branch:** `v2.0-dev` | **Tag Target:** `v2.0.0-rc3` | **Date:** `2026-12-11`
 
 ---
 
@@ -18,13 +18,13 @@ Compiled with `C:\Program Files\MetaTrader 5\MetaEditor64.exe` (**0 errors, 0 wa
 
 | Target | Output | Size | Compile Time | Status |
 | :--- | :--- | ---: | ---: | :--- |
-| `OmniBrain_MAAT.mq5` | `OmniBrain_MAAT.ex5` | 297,534 bytes | 5,821 ms | **VERIFIED** (0 err, 0 warn; 0 `#include`) |
-| `OmniBrain_BTC.mq5` | `OmniBrain_BTC.ex5` | 297,884 bytes | 5,591 ms | **VERIFIED** (0 err, 0 warn; 0 `#include`, `BTCUSDm` tester files) |
-| `Tests/Test_Contracts_And_Defaults.mq5` | `.ex5` | 13,378 bytes | 736 ms | **VERIFIED** (0 err, 0 warn) |
-| `Tests/Test_Identity_Spec_State.mq5` | `.ex5` | 28,036 bytes | 1,109 ms | **VERIFIED** (0 err, 0 warn) |
-| `Tests/Test_RiskGate_And_SafeMode.mq5` | `.ex5` | 45,138 bytes | 1,366 ms | **VERIFIED** (0 err, 0 warn; updated for DEF-002 SL) |
-| `Tests/Test_Recovery_And_ONNX.mq5` | `.ex5` | 66,856 bytes | 1,793 ms | **VERIFIED** (0 err, 0 warn) |
-| `Tests/Test_V2_Defects_And_Perf.mq5` | `.ex5` | 38,640 bytes | 1,702 ms | **VERIFIED** (0 err, 0 warn) |
+| `OmniBrain_MAAT.mq5` | `OmniBrain_MAAT.ex5` | 301,946 bytes | 13,258 ms | **VERIFIED** (0 err, 0 warn; 0 `#include`, 0 ONNX calls) |
+| `OmniBrain_BTC.mq5` | `OmniBrain_BTC.ex5` | 301,988 bytes | 12,960 ms | **VERIFIED** (0 err, 0 warn; 0 `#include`, 0 ONNX calls) |
+| `Tests/Test_Contracts_And_Defaults.mq5` | `.ex5` | 14,074 bytes | 1,505 ms | **VERIFIED** (0 err, 0 warn) |
+| `Tests/Test_Identity_Spec_State.mq5` | `.ex5` | 27,774 bytes | 1,878 ms | **VERIFIED** (0 err, 0 warn) |
+| `Tests/Test_RiskGate_And_SafeMode.mq5` | `.ex5` | 44,744 bytes | 2,137 ms | **VERIFIED** (0 err, 0 warn; updated for DEF-002 SL) |
+| `Tests/Test_Recovery_And_ONNX.mq5` | `.ex5` | 70,628 bytes | 3,678 ms | **VERIFIED** (0 err, 0 warn; updated for `OBM2` `.obm`) |
+| `Tests/Test_V2_Defects_And_Perf.mq5` | `.ex5` | 39,820 bytes | 6,071 ms | **VERIFIED** (0 err, 0 warn; `OBM2` SHA-256 mismatch check) |
 
 ---
 
@@ -33,7 +33,8 @@ Compiled with `C:\Program Files\MetaTrader 5\MetaEditor64.exe` (**0 errors, 0 wa
 Executed on `Python 3.11.9` (`onnxruntime 1.32.0`, `scikit-learn 1.9.1`, `numpy 2.4.6`, `pandas 3.1.2`):
 
 ### 3.1 `Tests/test_ai_pipeline.py` (`TESTED` — All Assertions Passed)
-- **ONNX & Manifest Integrity (`DEF-009`)**: Verified all 4 `.onnx` models (`ob_maat_direction_v1.onnx`, `ob_maat_regime_v1.onnx`, `ob_maat_direction_BTCUSDm_v1.onnx`, `ob_maat_regime_BTCUSDm_v1.onnx`) match `Models/manifest.json` SHA-256 checksums and execute `[1, 24]` `float32` inference via `onnxruntime`.
+- **Native `OBM2` & Manifest Integrity (`DEF-009`)**: Verified `manifest_version == "2.0.0"`, `format == "OBM2"`, `Models/manifest.json` SHA-256 checksums, and `eval_obm_bytes()` round-trip inference on `Models/ob_maat_direction_v2.obm` (`923,144 B`, `250` trees, `32,926` nodes, `parity_err = 2.39e-09`) and `Models/ob_maat_regime_v2.obm` (`234,584 B`, `200` trees, `6,488` nodes, `parity_err = 2.57e-09`) with zero `onnxruntime` dependency.
+- **Zero ONNX Runtime Calls (`VERIFIED`)**: `Select-String "\bOnnx(Create|Run|Release|Get|Set)"` across `Include/**/*.mqh`, `OmniBrain_MAAT.mq5`, and `OmniBrain_BTC.mq5` returned **0** occurrences.
 - **Purged Split Gap (`DEF-006`)**: Verified `purged_split_indices(1000, purge=6, embargo=12)` enforces `tr.stop - 1 + 6 < val.start` and `val.stop - 1 + 6 < te.start`.
 - **Bollinger Band Parity (`DEF-009`)**: Verified `train_onnx.py` Bollinger Band std matches `np.std(..., ddof=0)` / MQL5 `iBands` (`max diff < 1e-12`).
 

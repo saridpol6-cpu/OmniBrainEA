@@ -126,16 +126,27 @@ void OnStart()
    AssertTrue(mock_dec.action == REC_ACTION_NONE && mock_dec.risk_gate_passed == false,
               "Recovery: ApplyRiskGate cancels action when RiskGate fails");
 
-   // 6. ONNX Absent / Invalid Handling (Never ACTIVE when .onnx missing)
+   // 6. OBM2 Absent / Invalid Handling (Never ACTIVE when .obm missing or SHA-256 mismatched)
    CAIManager ai_mgr;
    bool ai_ok = ai_mgr.Init(PERIOD_M15, true);
    AIStatusInfo ai_st = ai_mgr.GetStatusInfo();
-   AssertTrue(ai_ok == false, "AI: Init returns false when mandatory .onnx models are absent");
+   AssertTrue(ai_ok == false, "AI: Init returns false when mandatory .obm models are absent");
    AssertTrue(ai_st.status == STATUS_NOT_AVAILABLE || ai_st.status == STATUS_ERROR,
-              "AI: Status is NOT_AVAILABLE or ERROR when models missing (never ACTIVE)");
+              "AI: Status is NOT_AVAILABLE or ERROR when .obm models missing (never ACTIVE)");
    AssertTrue(ai_st.status != STATUS_ACTIVE, "AI: Status != STATUS_ACTIVE");
    AssertTrue(ai_mgr.IsMandatoryMissingOrError() == true, "AI: IsMandatoryMissingOrError == true");
    ai_mgr.Deinit();
+
+   CONNXModelRunner obm_bad;
+   ONNXModelSpec bad_spec;
+   bad_spec.Reset();
+   bad_spec.file_path  = "Models\\nonexistent_v2.obm";
+   bad_spec.version    = "2.0.0";
+   bad_spec.input_dim  = 24;
+   bad_spec.output_dim = 3;
+   AssertTrue(obm_bad.Init(bad_spec) == false, "OBM2: Init fails closed on missing .obm file");
+   AssertTrue(obm_bad.GetStatus() != STATUS_ACTIVE, "OBM2: Missing .obm never reports STATUS_ACTIVE");
+   obm_bad.Release();
 
    PrintFormat("=== OB-MAAT Test_Recovery_And_ONNX END: PASS=%d FAIL=%d ===", g_passed, g_failed);
 }

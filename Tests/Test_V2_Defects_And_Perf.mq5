@@ -95,9 +95,9 @@ void OnStart()
    CONNXModelRunner runner;
    ONNXModelSpec mspec;
    mspec.Reset();
-   mspec.file_path       = "Models\\ob_maat_direction_v1.onnx";
+   mspec.file_path       = "Models\\ob_maat_direction_v2.obm";
    mspec.expected_sha256 = "0000000000000000000000000000000000000000000000000000000000000000";
-   mspec.version         = "1.0.0";
+   mspec.version         = "2.0.0";
    mspec.input_dim       = 24;
    mspec.output_dim      = 3;
    bool onnx_ok = runner.Init(mspec);

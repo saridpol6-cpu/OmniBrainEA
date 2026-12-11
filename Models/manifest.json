@@ -1,9 +1,9 @@
 {
-  "manifest_version": "1.0.0",
+  "manifest_version": "2.0.0",
   "system": "OB-MAAT",
   "feature_schema_version": "1.0.0",
   "models_present": true,
-  "note": "Bundled generic and BTCUSDm ONNX models match schema v1.0.0. calibration_BTCUSDm.json and ob_maat_recovery_v1.onnx are not yet generated (requires live MT5 bar/recovery export via train_watcher.py).",
+  "note": "V2.0 Native MQL5 OBM2 binary models (no ONNX Runtime). Per-symbol models (e.g. BTCUSDm) can be trained via Training/train_onnx.py.",
   "feature_schemas": {
     "market_24": {
       "dimension": 24,
@@ -187,9 +187,9 @@
   },
   "models": {
     "direction": {
-      "file": "Models/ob_maat_direction_v1.onnx",
-      "version": "1.0.0",
-      "sha256": "f0297faf5f7446f859173012210a5605af6f26c5c66de3f9195578a295395acf",
+      "file": "Models/ob_maat_direction_v2.obm",
+      "version": "2.0.0",
+      "sha256": "86724e3b2b159381e3fb67a2f4cf7be4d239a2e1cdea571f9e3a4446b07ad306",
       "required": true,
       "input_name": "features",
       "input_shape": [
@@ -207,12 +207,13 @@
         "BUY",
         "SELL",
         "HOLD"
-      ]
+      ],
+      "format": "OBM2"
     },
     "regime": {
-      "file": "Models/ob_maat_regime_v1.onnx",
-      "version": "1.0.0",
-      "sha256": "cebe79a1eb1fde2e5063245d4d4fae1ae410efeab4d9bb5e90664935018a000e",
+      "file": "Models/ob_maat_regime_v2.obm",
+      "version": "2.0.0",
+      "sha256": "f7dd05ffb1abe9a35fbfc0eedfc0873ff23c59e08ccc4fc09d807a242c91d910",
       "required": false,
       "input_name": "features",
       "input_shape": [
@@ -232,11 +233,12 @@
         "BEAR_TREND",
         "HIGH_VOLATILITY",
         "ABNORMAL"
-      ]
+      ],
+      "format": "OBM2"
     },
     "recovery": {
-      "file": "Models/ob_maat_recovery_v1.onnx",
-      "version": "1.0.0",
+      "file": "Models/ob_maat_recovery_v2.obm",
+      "version": "2.0.0",
       "sha256": "",
       "required": false,
       "input_name": "features",
@@ -257,7 +259,8 @@
         "GRID",
         "HEDGE",
         "EXIT"
-      ]
+      ],
+      "format": "OBM2"
     }
   },
   "symbol_models": {
@@ -439,6 +442,186 @@
           "quality_gate_passed": true
         }
       }
+    },
+    "US30m": {
+      "symbol": "US30m",
+      "calibration_file": "Models/calibration_US30m.json",
+      "direction": {
+        "file": "Models/ob_maat_direction_US30m_v1.onnx",
+        "version": "1.0.0",
+        "sha256": "06f9d9c632a2f49ad930ed3d668953a89b3df8beb58ef0a7e95318f202ac29c0",
+        "temperature": 0.86,
+        "metrics": {
+          "model_type": "rf",
+          "test_acc": 0.4345215032932972,
+          "test_acc_raw": 0.4345215032932972,
+          "test_precision_macro": 0.3347142954770293,
+          "test_recall_macro": 0.3389138947333643,
+          "test_f1_macro": 0.2682018628183311,
+          "test_log_loss": 1.0766649283175895,
+          "prior_log_loss": 1.0799335378230372,
+          "test_brier": 0.6506974248726689,
+          "test_ece": 0.022005764616753524,
+          "val_log_loss": 1.0738798855391978,
+          "majority_baseline_acc": 0.4476946919798528,
+          "test_class_counts": [
+            1342,
+            1509,
+            2311
+          ],
+          "trading": {
+            "trades": 25,
+            "win_rate": 0.32,
+            "expectancy_r": -0.1788303690951009,
+            "net_profit_r": -4.470759227377522,
+            "max_dd_r": 12.470759227377522,
+            "profit_factor": 0.72334718161622
+          },
+          "wfv_folds": [
+            {
+              "fold": 1,
+              "n_train": 10341,
+              "n_val": 1922,
+              "n_test": 1928,
+              "acc": 0.48858921161825725,
+              "precision_macro": 0.33948113745110414,
+              "recall_macro": 0.3430787576482115,
+              "f1_macro": 0.2679948618712035,
+              "log_loss": 1.0445126490417216,
+              "brier": 0.6283751585462221,
+              "ece": 0.037982533367196314,
+              "temperature": 0.94,
+              "trading": {
+                "trades": 23,
+                "win_rate": 0.5652173913043478,
+                "expectancy_r": 0.6956521739130435,
+                "net_profit_r": 16.0,
+                "max_dd_r": 9.0,
+                "profit_factor": 2.6
+              }
+            },
+            {
+              "fold": 2,
+              "n_train": 14221,
+              "n_val": 1922,
+              "n_test": 1928,
+              "acc": 0.48132780082987553,
+              "precision_macro": 0.39848584163607764,
+              "recall_macro": 0.3344692387491693,
+              "f1_macro": 0.22554132388087142,
+              "log_loss": 1.055706903869896,
+              "brier": 0.6369382692630253,
+              "ece": 0.048116576660798535,
+              "temperature": 1.02,
+              "trading": {
+                "trades": 0,
+                "win_rate": 0.0,
+                "expectancy_r": 0.0,
+                "net_profit_r": 0.0,
+                "max_dd_r": 0.0,
+                "profit_factor": 0.0
+              }
+            },
+            {
+              "fold": 3,
+              "n_train": 18101,
+              "n_val": 1922,
+              "n_test": 1928,
+              "acc": 0.4507261410788382,
+              "precision_macro": 0.4096510928321783,
+              "recall_macro": 0.3416900258073337,
+              "f1_macro": 0.23560648744358403,
+              "log_loss": 1.076247544832993,
+              "brier": 0.6511235278732576,
+              "ece": 0.060614424820434366,
+              "temperature": 1.52,
+              "trading": {
+                "trades": 0,
+                "win_rate": 0.0,
+                "expectancy_r": 0.0,
+                "net_profit_r": 0.0,
+                "max_dd_r": 0.0,
+                "profit_factor": 0.0
+              }
+            }
+          ],
+          "quality_gate_passed": true
+        }
+      },
+      "regime": {
+        "file": "Models/ob_maat_regime_US30m_v1.onnx",
+        "version": "1.0.0",
+        "sha256": "32e1df0e1eb54ec557bf1367c28304d1887822d7143ff65baa155fa654c97d1a",
+        "temperature": 1.06,
+        "metrics": {
+          "model_type": "rf",
+          "test_acc": 0.5451375435877567,
+          "test_acc_raw": 0.5451375435877567,
+          "test_precision_macro": 0.17160251080268246,
+          "test_recall_macro": 0.23615038971471614,
+          "test_f1_macro": 0.19274934405369187,
+          "test_log_loss": 1.2531930761294652,
+          "prior_log_loss": 1.2931187577831786,
+          "test_brier": 0.6304969759736647,
+          "test_ece": 0.03454144347542487,
+          "val_log_loss": 1.2695014620057927,
+          "majority_baseline_acc": 0.5538550949244478,
+          "test_class_counts": [
+            2859,
+            762,
+            791,
+            359,
+            391
+          ],
+          "trading": {},
+          "wfv_folds": [
+            {
+              "fold": 1,
+              "n_train": 10341,
+              "n_val": 1922,
+              "n_test": 1928,
+              "acc": 0.5316390041493776,
+              "precision_macro": 0.22434968539158798,
+              "recall_macro": 0.2600881139318343,
+              "f1_macro": 0.22042245219893566,
+              "log_loss": 1.217074427856619,
+              "brier": 0.6216280510254399,
+              "ece": 0.048683502960052735,
+              "temperature": 1.06
+            },
+            {
+              "fold": 2,
+              "n_train": 14221,
+              "n_val": 1922,
+              "n_test": 1928,
+              "acc": 0.5337136929460581,
+              "precision_macro": 0.30456487138075505,
+              "recall_macro": 0.254933463851114,
+              "f1_macro": 0.2248601226905683,
+              "log_loss": 1.2446388396067387,
+              "brier": 0.6333406174271798,
+              "ece": 0.01895212369646459,
+              "temperature": 1.02
+            },
+            {
+              "fold": 3,
+              "n_train": 18101,
+              "n_val": 1922,
+              "n_test": 1928,
+              "acc": 0.5637966804979253,
+              "precision_macro": 0.17731170505667007,
+              "recall_macro": 0.23151725782820537,
+              "f1_macro": 0.1912258091833143,
+              "log_loss": 1.2379712797028324,
+              "brier": 0.6249948470579627,
+              "ece": 0.059476811321787545,
+              "temperature": 1.04
+            }
+          ],
+          "quality_gate_passed": true
+        }
+      }
     }
-  }
+  },
+  "format": "OBM2"
 }

@@ -8,11 +8,11 @@ Expert Advisor (EA) สำหรับ **MetaTrader 5 (MQL5)** ที่ออ�
 
 | รายการ | ค่า |
 | :--- | :--- |
-| เวอร์ชัน / Branch | **v2.0.0-rc2** (`v2.0-dev`, core `v1.6.0` / `#property version "1.60"`) |
-| EA แยกรายสินทรัพย์ | **`OmniBrain_BTC.mq5` v1.0.0** (core `v1.6.0`, รวม `#property tester_file` สำหรับ `BTCUSDm`) |
-| แก้ไขล่าสุด | **2026-12-10** (Asia/Bangkok, UTC+7) — tag `v2.0.0-rc2` |
-| ไบนารี `.ex5` | **คอมไพล์ล่าสุดแล้ว (`0 errors, 0 warnings`)**: `OmniBrain_MAAT.ex5` (297,534 bytes), `OmniBrain_BTC.ex5` (297,884 bytes) |
-| สถานะการทดสอบ | Static Audit + Compile + Python/ONNX + Live `BTCUSDm` Training (`RF`, `PF=1.09`) **PASS**; Strategy Tester / Demo Forward / 1 GB VPS Soak **NOT TESTED** (Gated) |
+| เวอร์ชัน / Branch | **v2.0.0-rc3** (`v2.0-dev`, core `v1.6.0` / `#property version "1.60"`) |
+| EA แยกรายสินทรัพย์ | **`OmniBrain_BTC.mq5` v1.0.0** (core `v1.6.0`, รวม `#property tester_file` สำหรับ `OBM2` / `BTCUSDm`) |
+| แก้ไขล่าสุด | **2026-12-11** (Asia/Bangkok, UTC+7) — tag `v2.0.0-rc3` |
+| ไบนารี `.ex5` | **คอมไพล์ล่าสุดแล้ว (`0 errors, 0 warnings`)**: `OmniBrain_MAAT.ex5` (301,946 bytes), `OmniBrain_BTC.ex5` (301,988 bytes) |
+| สถานะการทดสอบ | Static Audit (0 ONNX calls) + Compile + Python/`OBM2` Parity (`2.39e-09`) **PASS**; Strategy Tester / Demo Forward / 1 GB VPS Soak **NOT TESTED** (Gated) |
 
 รายการอัปเดตและเวลาที่แก้ไขของทุกเวอร์ชันอยู่ใน [CHANGELOG.md](CHANGELOG.md)
 
@@ -177,6 +177,7 @@ python Training\train_onnx.py --symbol XAUUSDm --point 0.001 --bars 20000
 
 | เวอร์ชัน / วันที่ | สรุปการเปลี่ยนแปลง |
 | :--- | :--- |
+| **v2.0.0-rc3** (2026-12-11) | เปลี่ยน AI Inference ใน EA เป็น **Native MQL5 `OBM2` (`.obm`) 100%** (ถอด ONNX Runtime `OnnxCreate`/`OnnxRun` ออกทั้งหมด, `parity_err = 2.39e-09`, `CryptEncode(SHA256)` + `manifest.json` v2.0.0) พร้อม `docs/AI_DEPLOYMENT_ADR.md` และ `docs/MODEL_FEATURE_CONTRACT.md` |
 | **v2.0.0-rc2** (2026-12-10) | แก้ไข Critical Defects ครบทั้ง **10 ข้อ (`DEF-001`–`DEF-010`)**: Persistent DD/Safe Mode, Mandatory Hedge/Grid SL, Idempotent Execution & Timeout Reconciliation, Auto Historical Spread, Strategy Unblocking & ลด Indicator Handles (`36 → 15 <= 16`), Purged/Triple-Barrier/Manifest SHA-256 + Live `BTCUSDm` RF Training (`T=1.220`, `PF=1.09`), `Test_V2_Defects_And_Perf.mq5`, และเอกสาร `docs/` ครบชุด *(หมายเหตุ: Live Real-Money ยังถูก Gate จนกว่าจะผ่าน Strategy Tester, Demo Forward Test และ 1 GB VPS Benchmark)* |
 | **v1.6.0** (2026-12-10) | เพิ่ม EA แยกรายสินทรัพย์ (`Training/make_asset_ea.py`) พร้อม `OmniBrain_BTC.mq5` v1.0.0: ค่าคงที่ `OB_ASSET_*` (ชื่อ, เวอร์ชัน, target asset, magic) กำหนดได้ตอน build โดยใช้โค้ดชุดเดียวกับ EA หลัก |
 | **v1.5.0** (2026-12-10) | ปรับคุณภาพ AI/ONNX: Temperature Calibration (`Models/calibration_<SYMBOL>.json`), Decisive-AI Gate (Confidence/Edge Margin), Brier/ECE/Baseline Validation Report และ Balanced Class Weight; รอบรีวิว: clamp T ที่ `Init()` จุดเดียว, รวมบล็อก AI ใน `Signal.mqh`, แก้สูตร edge margin (top-1 − top-2) |

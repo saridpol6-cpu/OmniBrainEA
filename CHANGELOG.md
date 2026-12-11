@@ -4,6 +4,7 @@
 
 | เวอร์ชัน | วันที่ | เวลาที่แก้ไข | Commit / Tag |
 | :--- | :--- | :--- | :--- |
+| 2.0.0-rc3 | 2026-12-11 | 14:02 | `v2.0.0-rc3` (`v2.0-dev`) |
 | 2.0.0-rc2 | 2026-12-10 | 21:10 | `6347fa6` (`v2.0.0-rc2`) |
 | 2.0.0-rc1 | 2026-12-10 | 20:18 | `c6c7628` (`v2.0.0-rc1`) |
 | 1.6.0 | 2026-12-10 | 19:05 | `2accf57` |
@@ -15,6 +16,12 @@
 | 1.0.0 – 1.0.4 | 2026-12-10 | 09:08 | `1d7a7bb` |
 
 > เวอร์ชัน `1.0.x` ทั้งหมดอยู่ใน commit เดียวกัน จึงมีเวลาเดียวกัน
+
+## [2.0.0-rc3] - 2026-12-11 (`v2.0-dev`)
+### Changed & Fixed (Native MQL5 `OBM2` Inference — Zero ONNX Runtime)
+- **ADR & Feature Contract (`docs/AI_DEPLOYMENT_ADR.md`, `docs/MODEL_FEATURE_CONTRACT.md`):** อนุมัติ **Option C (Compact Binary `.obm` Flat-Array + Pure MQL5 Interpreter)** และกำหนด Feature Contract 24 ฟีเจอร์ (`market_24`)
+- **Zero ONNX Runtime (`Include/AI/{ONNX,Direction,Regime,Recovery}.mqh`):** ถอด `OnnxCreate`/`OnnxRun`/`OnnxRelease` ออกทั้งหมด (`0` occurrences) และใช้ `OBM2` Flat-Array Interpreter พร้อมตรวจ `SHA-256` + `manifest.json` (`v2.0.0`) + byte-size + node-bounds
+- **Exporter & QA (`Training/train_onnx.py`, `Models/`, `Tests/`):** ส่งออก `ob_maat_direction_v2.obm` (`923,144 B`, `parity_err=2.39e-09`) และ `ob_maat_regime_v2.obm` (`234,584 B`, `parity_err=2.57e-09`), อัปเดต `Tests/test_ai_pipeline.py` (zero-`onnxruntime`), `Tests/Test_Recovery_And_ONNX.mq5`, `Tests/Test_V2_Defects_And_Perf.mq5`, `Tests/QA_Report.md` และคอมไพล์ `OmniBrain_MAAT.ex5` (`301,946 B`) / `OmniBrain_BTC.ex5` (`301,988 B`) ผ่าน `0 errors, 0 warnings`
 
 ## [2.0.0-rc2] - 2026-12-10 (`v2.0-dev`)
 ### Fixed & Improved

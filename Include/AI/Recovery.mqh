@@ -57,9 +57,9 @@ public:
       Deinit();
    }
 
-   bool                    Init(const string model_path = "Models/ob_maat_recovery_v1.onnx",
+   bool                    Init(const string model_path = "Models/ob_maat_recovery_v2.obm",
                                 const string expected_sha256 = "",
-                                const string model_version = "1.0.0",
+                                const string model_version = "2.0.0",
                                 const bool required = false)
    {
       ONNXModelSpec spec;
@@ -195,7 +195,7 @@ private:
                                          string &out_sha) const
    {
       out_path    = CONNXModelRunner::ResolveSymbolModelPath(fallback_prefix, _Symbol);
-      out_version = "1.0.0";
+      out_version = "2.0.0";
       out_sha     = explicit_sha;
 
       string mf_file = "", mf_ver = "1.0.0", mf_sha = "";

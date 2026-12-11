@@ -2,8 +2,10 @@
 
 ## เวลาที่แก้ไข (Edit Times, Asia/Bangkok UTC+7)
 
-| เวอร์ชัน | วันที่ | เวลาที่แก้ไข | Commit |
+| เวอร์ชัน | วันที่ | เวลาที่แก้ไข | Commit / Tag |
 | :--- | :--- | :--- | :--- |
+| 2.0.0-rc2 | 2026-12-10 | 21:10 | `6347fa6` (`v2.0.0-rc2`) |
+| 2.0.0-rc1 | 2026-12-10 | 20:18 | `c6c7628` (`v2.0.0-rc1`) |
 | 1.6.0 | 2026-12-10 | 19:05 | `2accf57` |
 | 1.5.0 | 2026-12-10 | 18:25 (แก้ล่าสุด), 18:13 (เริ่ม) | `b54aa64`, `2b953eb` |
 | 1.4.0 | 2026-12-10 | 14:45 | `01040fe` |
@@ -13,6 +15,22 @@
 | 1.0.0 – 1.0.4 | 2026-12-10 | 09:08 | `1d7a7bb` |
 
 > เวอร์ชัน `1.0.x` ทั้งหมดอยู่ใน commit เดียวกัน จึงมีเวลาเดียวกัน
+
+## [2.0.0-rc2] - 2026-12-10 (`v2.0-dev`)
+### Fixed & Improved
+- **Live `BTCUSDm` AI Alignment & Quality Gate (`Training/train_onnx.py`, `Models/`):** เพิ่ม Atomic `.stage_*` staging ก่อนเขียนทับ `Models/`, อ่าน `mt5.symbol_info(symbol).point` อัตโนมัติ, ปรับ `horizon=18` / `tp_atr=3.0` / `sl_atr=1.5`, เข้มงวด `QualityGateError` ป้องกัน majority-class collapse, และเทรน `BTCUSDm` (`rf`, `n=3975`) ผ่านเกณฑ์ทั้ง Direction (`33` trades, `+0.0523 R`, `PF=1.09`, `calibration_BTCUSDm.json` `T=1.220`) และ Regime (`LogLoss=1.2095 < prior 1.2151`).
+- **Asset-Locked Tester Bundling (`Training/make_asset_ea.py`, `OmniBrain_BTC.mq5`):** แก้ไข Python 3.11 f-string syntax และรวม `#property tester_file` สำหรับ `ob_maat_direction_BTCUSDm_v1.onnx`, `ob_maat_regime_BTCUSDm_v1.onnx` และ `calibration_BTCUSDm.json`.
+- **QA & Compilation (`MetaEditor64.exe`):** คอมไพล์ `OmniBrain_MAAT.ex5` (`297,534 bytes`) และ `OmniBrain_BTC.ex5` (`297,884 bytes`) ผ่าน `0 errors, 0 warnings`; Strategy Tester / Demo Forward / 1 GB VPS Soak ยังคงสถานะ `NOT TESTED` (Gated).
+
+## [2.0.0-rc1] - 2026-12-10 (`v2.0-dev`)
+### Fixed — Critical Defects (DEF-001 – DEF-010)
+- **DEF-001 (Persistence):** `CStateManager` + `CDrawdownControl` + `CRiskManager` บันทึก/กู้คืน HWM, Daily Start/Peak Equity, Server Day (`TimeTradeServer()`), DD Emergency Lock และ Safe Mode ผ่าน `GlobalVariablesFlush()` + atomic file ใน `MQL5/Files/OmniBrain/`.
+- **DEF-002 (Hedge/Grid SL & Risk):** บังคับ `stop_loss > 0.0` (`suggested_sl`) และ `stops_level` สำหรับ `EXP_OP_HEDGE_ADD` / `EXP_OP_GRID_ADD` ใน `CRiskGate::Evaluate()` พร้อม ATR/notional fallback ใน `CalcPositionRiskMoney()`.
+- **DEF-003 (Idempotent Execution):** ถอด `TIMEOUT`/`CONNECTION` จาก blind retry, เพิ่ม `#<seq>` request tag และ server-state reconciliation (`PositionsTotal`/`OrdersTotal`/`HistorySelect`) + `SetStateUncertain(true)`.
+- **DEF-004 (Auto Spread):** เพิ่ม `SystemInputConfig::spread_mode` และ `ResolveEffectiveMaxSpread()` ไม่ให้ `SPREAD_MODE_AUTO_HIST` ถูก clamp ที่ `50.0`.
+- **DEF-005 (Strategy Unblocking):** แก้ `ConsiderCandidate()` ให้ใช้ `weight_*` จัดอันดับแทนการลด score ต่ำกว่า `65.0`, เพิ่ม MTF fallback, ยกเว้น `-12.0` conflict ระหว่าง `MeanReversion` กับ `Breakout`/`Structure`, และปรับ `MeanReversion` 1.25R.
+- **DEF-006 / DEF-007 / DEF-009 (AI Pipeline & SHA-256):** เพิ่ม purged/embargoed splits, forward regime target, Triple-Barrier cost-aware labeling, `ddof=0` BB parity, และบังคับตรวจ `Models/manifest.json` SHA-256 ใน `CAIManager`.
+- **DEF-008 / DEF-010 (QA & 1 GB VPS):** ลด Indicator Handles จาก **36 → 15** (`<= 16`), เพิ่ม memory shedding, ข้าม `OnTimer` sync เมื่อว่าง, เพิ่ม `Test_V2_Defects_And_Perf.mq5` + `Tests/test_ai_pipeline.py`, อัปเดต `Tests/QA_Report.md` และจัดทำเอกสาร `docs/` ครบ 11 ไฟล์.
 
 ## [1.6.0] - 2026-12-10 19:05
 ### Added
